@@ -1570,10 +1570,6 @@ const missionScopeText = computed(() => {
   }
   return task.value?.fofa_query || "手动清单";
 });
-const missionEyebrow = computed(() => {
-  if (task.value?.target_source === "site") return "COOPERATIVE SINGLE-SITE OPERATION";
-  return isEnterpriseTask.value ? "AUTONOMOUS ENTERPRISE SRC OPERATION" : "AUTONOMOUS EDU SRC OPERATION";
-});
 const searchPlaceholder = computed(() => {
   return isEnterpriseTask.value
     ? "搜索漏洞：标题 / URL / 类型 / 单位 / 系统 / 报告正文 / 审核备注"
@@ -1741,7 +1737,6 @@ function parseEventTs(ts) {
     <template v-else-if="task">
     <div class="mission-hero">
       <div class="mission-main">
-        <div class="eyebrow">{{ missionEyebrow }}</div>
         <h2>{{ task.name }} <span class="badge" :class="task.status">{{ runState.label }}</span></h2>
         <div class="mission-meta">
           <span>{{ taskModeName }}</span>
@@ -1851,25 +1846,25 @@ function parseEventTs(ts) {
 
     <div class="metric-grid">
       <div class="metric-card">
-        <span class="metric-k">SITES</span><b>{{ totalHosts || totalTargets }}</b><em>独立网站 · {{ totalTargets }} 条目标</em>
+        <span class="metric-k">独立网站</span><b>{{ totalHosts || totalTargets }}</b><em>{{ totalTargets }} 条目标</em>
       </div>
       <div class="metric-card active">
-        <span class="metric-k">ACTIVE</span><b>{{ stats.scanning ?? 0 }}</b><em>扫描中</em>
+        <span class="metric-k">扫描中</span><b>{{ stats.scanning ?? 0 }}</b><em>worker 进行中</em>
       </div>
       <div class="metric-card">
-        <span class="metric-k">CHECKED</span><b>{{ checkedHosts }}</b><em>已检查</em>
+        <span class="metric-k">已检查</span><b>{{ checkedHosts }}</b><em>完成侦察</em>
       </div>
       <div class="metric-card hot">
-        <span class="metric-k">FINDINGS</span><b>{{ stats.findings_total ?? 0 }}</b><em>原始发现</em>
+        <span class="metric-k">原始发现</span><b>{{ stats.findings_total ?? 0 }}</b><em>等待归并</em>
       </div>
       <div class="metric-card warn">
-        <span class="metric-k">REVIEW</span><b>{{ reviewCount }}</b><em>待复审</em>
+        <span class="metric-k">待复审</span><b>{{ reviewCount }}</b><em>需人工确认</em>
       </div>
       <div class="metric-card ok">
-        <span class="metric-k">READY</span><b>{{ submitCount }}</b><em>待提交</em>
+        <span class="metric-k">待提交</span><b>{{ submitCount }}</b><em>可报 SRC</em>
       </div>
       <div class="metric-card sweep">
-        <span class="metric-k">SWEEP</span><b>{{ sweepCount }}</b><em>通杀列</em>
+        <span class="metric-k">通杀列</span><b>{{ sweepCount }}</b><em>可复用打法</em>
       </div>
     </div>
 
@@ -2003,7 +1998,7 @@ function parseEventTs(ts) {
       <!-- Worker 矩阵 -->
       <div class="board-col board-panel" :class="{ 'board-panel-hidden': boardPanel !== 'workers' }">
         <div class="col-head">
-          <span>Worker Matrix</span>
+          <span>Worker 矩阵</span>
           <small>点击卡片查看轨迹</small>
           <i class="cnt">{{ liveWorkers.length }}</i>
         </div>
@@ -2060,7 +2055,7 @@ function parseEventTs(ts) {
       <!-- 活动流 -->
       <div class="board-col board-panel" :class="{ 'board-panel-hidden': boardPanel !== 'stream' }">
         <div class="col-head">
-          <span>Activity Stream</span>
+          <span>活动流</span>
           <small>点击带目标的行展开细节</small>
         </div>
         <div ref="eventLogRef" class="event-log">

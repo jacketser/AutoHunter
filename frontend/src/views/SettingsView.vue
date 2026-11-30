@@ -1022,8 +1022,7 @@ async function runCleanup() {
     <div v-else class="settings-layout">
       <aside class="settings-summary" aria-label="设置分组">
         <div class="settings-summary-head">
-          <span>SETTINGS</span>
-          <b>分组</b>
+          <b>设置分组</b>
         </div>
         <nav class="settings-nav" aria-label="设置分组">
           <button
