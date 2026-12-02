@@ -130,6 +130,61 @@ async function toggleTop(row) {
   }
 }
 
+// ===== 回捞：把 dead/skipped 目标放回队列重挖 =====
+const requeueing = ref(false);
+const requeueLimit = ref(200);
+
+async function requeueSelected() {
+  if (!writable.value || requeueing.value) return;
+  const ids = Array.from(selected.value);
+  if (!ids.length) return;
+  if (!confirm(`把选中的 ${ids.length} 个目标重新入队重挖？\n\n它们会回到排队状态，任务运行时会被重新派给 worker。`)) return;
+  requeueing.value = true;
+  try {
+    const res = await api.hardTargetsRequeue({ ids });
+    toast(`已回捞 ${res?.requeued ?? 0} 个目标`);
+    selected.value = new Set();
+    await load();
+  } catch (e) {
+    alert(`回捞失败：${e?.message || e}`);
+  } finally {
+    requeueing.value = false;
+  }
+}
+
+async function requeueByCondition(mode) {
+  if (!writable.value || requeueing.value) return;
+  const presets = {
+    llm: { label: "死因含 LLM 的目标（端点故障误杀的那批）", status: "dead", reason_like: "LLM" },
+    all: { label: `本页筛选条件下的前 ${requeueLimit.value} 个目标`, status: status.value, reason_like: searchText.value || null },
+  };
+  const p = presets[mode];
+  const payload = {
+    status: p.status === "all" ? "all" : p.status,
+    reason_like: p.reason_like,
+    limit: Number(requeueLimit.value) || 200,
+  };
+  requeueing.value = true;
+  try {
+    // 先预演：批量回捞是重动作，先看清会影响多少条
+    const preview = await api.hardTargetsRequeue({ ...payload, dry_run: true });
+    const n = preview?.candidates ?? 0;
+    if (!n) {
+      toast("没有命中任何目标");
+      return;
+    }
+    const tasks = Object.values(preview?.by_task || {}).length;
+    if (!confirm(`回捞：${p.label}\n\n将影响 ${n} 个目标（分布在 ${tasks} 个任务），最多取 ${payload.limit} 个。\n确认执行？`)) return;
+    const res = await api.hardTargetsRequeue(payload);
+    toast(`已回捞 ${res?.requeued ?? 0} / 候选 ${res?.candidates ?? 0} 个目标`);
+    await load();
+  } catch (e) {
+    alert(`回捞失败：${e?.message || e}`);
+  } finally {
+    requeueing.value = false;
+  }
+}
+
 // 批量置顶/取消置顶：确认对话框显示选中数量，加载中禁用按钮。
 async function batchTop(isTop) {
   if (!writable.value || batchToggling.value) return;
@@ -209,6 +264,25 @@ onActivated(() => {
               :disabled="!selectedCount || batchToggling">
         {{ batchToggling ? "处理中…" : "批量取消置顶" }}
       </button>
+      <button class="btn-requeue" type="button" @click="requeueSelected"
+              :disabled="!selectedCount || requeueing">
+        {{ requeueing ? "回捞中…" : `重新入队（${selectedCount}）` }}
+      </button>
+    </div>
+
+    <div v-if="writable" class="requeue-bar">
+      <span class="rb-label">批量回捞：</span>
+      <button type="button" class="btn-requeue ghost" @click="requeueByCondition('llm')" :disabled="requeueing">
+        死因含 LLM 的（端点故障误杀那批）
+      </button>
+      <button type="button" class="btn-requeue ghost" @click="requeueByCondition('all')" :disabled="requeueing">
+        按当前筛选条件回捞
+      </button>
+      <label class="rb-limit">
+        最多
+        <input v-model="requeueLimit" type="number" min="1" max="500" />
+        个
+      </label>
     </div>
 
     <div class="hard-stats">

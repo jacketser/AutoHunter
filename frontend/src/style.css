@@ -5033,3 +5033,22 @@ h3 { font-size: var(--fs-md);  font-weight: 600; }
 .pf-dot.ok { background: var(--ok); }
 .pf-kind { color: var(--muted); }
 .pf-detail { color: var(--danger); opacity: .85; word-break: break-all; }
+
+/* ---------- 硬骨头库回捞 ---------- */
+.btn-requeue {
+  border: 1px solid color-mix(in oklch, var(--ok) 40%, transparent);
+  background: var(--ok-bg); color: var(--ok);
+}
+.btn-requeue:hover:not(:disabled) { border-color: var(--ok); }
+.btn-requeue:disabled { opacity: .45; cursor: not-allowed; }
+.btn-requeue.ghost { background: transparent; color: var(--muted); border-color: var(--border-soft); }
+.btn-requeue.ghost:hover:not(:disabled) { color: var(--ok); border-color: var(--ok); }
+.requeue-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 8px 0 2px; padding: 8px 10px;
+  background: var(--surface-2); border: 1px dashed var(--border-soft);
+  border-radius: var(--radius-sm); font-size: var(--fs-xs);
+}
+.rb-label { color: var(--muted); }
+.rb-limit { display: inline-flex; align-items: center; gap: 5px; color: var(--faint); }
+.rb-limit input { width: 64px; }

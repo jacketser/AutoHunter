@@ -289,6 +289,7 @@ export const api = {
   deleteTask: (id, token) => req("DELETE", `/api/tasks/${id}`, undefined, false, sanitizeToken(token)),
   board: (id, opts = {}) => req("GET", `/api/tasks/${id}/board${qs(opts)}`),
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
+  hardTargetsRequeue: (payload) => req("POST", "/api/tasks/hard-targets/requeue", payload),
   start: (id) => req("POST", `/api/tasks/${id}/start`),
   taskPreflight: (id) => req("GET", `/api/tasks/${id}/llm-preflight`),
   cloneTask: (id, name) => req("POST", `/api/tasks/${id}/clone`, name ? { name } : {}),

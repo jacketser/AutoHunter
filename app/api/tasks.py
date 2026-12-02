@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -748,6 +749,96 @@ async def top_task(task_id: str, req: TaskTopRequest, session: AsyncSession = De
     await session.commit()
     await session.refresh(task)
     return {"ok": True, "id": task.id, "is_top": task.is_top}
+
+
+class HardTargetRequeueRequest(BaseModel):
+    """回捞死目标：按 id 列表，或按条件批量。"""
+    ids: list[str] = []
+    task_id: Optional[str] = None
+    status: str = "dead"                 # dead / skipped / all
+    reason_like: Optional[str] = None    # 只回捞死因匹配的，如 LLM / 超时
+    limit: int = 200                     # 条件模式最多回捞多少条，防手滑全量重挖
+    boost: float = 50.0                  # 回捞后优先级加分
+    dry_run: bool = False                # 只统计命中数，不改数据（批量前的预演）
+
+
+def _reset_target_for_requeue(tgt, boost: float = 50.0) -> str:
+    """把死目标复位成可重挖状态，返回原始死因（用于审计）。
+
+    只动队列相关字段：保留 deepen_count / 历史失败台账，别让回捞把前情抹掉。
+    """
+    reason = (tgt.dead_reason or tgt.last_error or "无记录")[:120]
+    tgt.status = "queued"
+    tgt.verdict = ""
+    tgt.assigned_worker = ""
+    tgt.heartbeat_at = None
+    tgt.retry_count = 0
+    tgt.last_error = ""
+    tgt.dead_reason = ""
+    tgt.priority_score = float(tgt.priority_score or 0) + float(boost or 0)
+    tgt.priority_reason = f"[回捞] 原死因：{reason}"[:300]
+    return reason
+
+
+@router.post("/hard-targets/requeue")
+async def requeue_hard_targets(
+    req: HardTargetRequeueRequest,
+    session: AsyncSession = Depends(get_session),
+):
+    """把硬骨头库里的 dead/skipped 目标放回队列重挖。
+
+    页面写着「用于回捞」，但此前只读。端点故障那批（LLM 无权限/无货）把大量目标
+    直接判死，端点修好之后这些目标值得重跑——这是现成的存量。
+
+    两种用法：
+    - 按 id：选中若干条回捞（前端勾选）
+    - 按条件：status + reason_like，一次回捞一批（如死因含 LLM 的全部）
+    """
+    if req.status not in {"dead", "skipped", "all"}:
+        raise HTTPException(400, "status 取值必须是 dead/skipped/all")
+    stats = {"candidates": 0, "requeued": 0, "skipped_active": 0}
+
+    stmt = select(Target).where(Target.status.in_(["dead", "skipped"]))
+    if req.ids:
+        stmt = stmt.where(Target.id.in_(req.ids[:500]))
+    else:
+        if req.status in {"dead", "skipped"}:
+            stmt = stmt.where(Target.status == req.status)
+        if req.task_id:
+            stmt = stmt.where(Target.task_id == req.task_id)
+        if req.reason_like:
+            like = f"%{req.reason_like.strip()}%"
+            stmt = stmt.where(or_(Target.dead_reason.ilike(like), Target.last_error.ilike(like)))
+        stmt = stmt.order_by(Target.priority_score.desc()).limit(max(1, min(int(req.limit or 200), 500)))
+
+    rows = (await session.execute(stmt)).scalars().all()
+    stats["candidates"] = len(rows)
+    if req.dry_run:
+        # 预演：只回报会动哪些任务、各多少条，不落任何修改
+        preview: dict[str, int] = {}
+        for tgt in rows:
+            preview[tgt.task_id] = preview.get(tgt.task_id, 0) + 1
+        return {"ok": True, "dry_run": True, **stats, "by_task": preview}
+    by_task: dict[str, int] = {}
+    for tgt in rows:
+        _reset_target_for_requeue(tgt, req.boost)
+        by_task[tgt.task_id] = by_task.get(tgt.task_id, 0) + 1
+
+    await session.commit()
+    stats["requeued"] = sum(by_task.values())
+
+    for task_id, count in by_task.items():
+        session.add(TaskEvent(
+            task_id=task_id,
+            agent="orchestrator",
+            kind="hard_target_requeued",
+            level="info",
+            message=f"硬骨头库回捞：{count} 个目标重新入队",
+            payload={"count": count, "boost": float(req.boost or 0),
+                     "reason_like": (req.reason_like or "")[:120]},
+        ))
+    await session.commit()
+    return {"ok": True, **stats, "by_task": by_task}
 
 
 @router.get("/hard-targets")
