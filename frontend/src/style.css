@@ -5000,3 +5000,36 @@ h3 { font-size: var(--fs-md);  font-weight: 600; }
   .mission-main { order: 0; }
   .mission-side { order: 1; }
 }
+
+/* ---------- 端点预检面板（启动前确认 LLM 能不能干活） ---------- */
+.preflight-panel {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.preflight-panel.bad { border-left-color: var(--danger); }
+.preflight-panel.ok { border-left-color: var(--ok); }
+.pf-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pf-head b { font-size: var(--fs-sm); }
+.pf-head span { font-size: var(--fs-xs); color: var(--muted); flex: 1; min-width: 140px; }
+.preflight-panel.bad .pf-head b { color: var(--danger); }
+.preflight-panel.ok .pf-head b { color: var(--ok); }
+.pf-close {
+  border: 0; background: transparent; color: var(--faint); cursor: pointer;
+  font-size: 15px; line-height: 1; padding: 0 2px;
+}
+.pf-close:hover { color: var(--ink); }
+.pf-row {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  font-size: var(--fs-xs); padding-top: 6px; border-top: 1px dashed var(--border-soft);
+}
+.pf-row b { font-family: var(--mono, ui-monospace, monospace); font-weight: 600; }
+.pf-row small { color: var(--faint); }
+.pf-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex: none; }
+.pf-dot.ok { background: var(--ok); }
+.pf-kind { color: var(--muted); }
+.pf-detail { color: var(--danger); opacity: .85; word-break: break-all; }

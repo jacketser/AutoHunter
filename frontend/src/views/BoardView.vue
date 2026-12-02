@@ -573,7 +573,12 @@ function fmtEvent(ev) {
     case "llm_soft_retry": return `LLM 软重试 ${d.attempt || "?"}/${d.max_attempts || "?"}（${d.kind || d.failure_kind || "retry"}，等 ${d.wait_seconds || 0}s）: ${(d.error || "").slice(0, 180)}`;
     case "llm_interrupt": return `LLM 中断收尾${d.has_resume ? "（已保存进度）" : ""}: ${(d.error || "").slice(0, 180)}`;
     case "worker_resume": return `断点续挖：恢复笔记 ${d.notes_len || 0} 字 / cookie ${(d.cookies || []).length} / 头 ${(d.headers || []).length}`;
-    case "llm_provider_failed": return `LLM 端点失败: ${d.model || ""} @ ${d.base_url || ""} (${d.error_kind || "failed"})${d.error ? ` · ${d.error}` : ""}`;
+    case "llm_provider_failed": {
+      // detail 是上游原始报错（如 "No permission to access group vip"），
+      // 不带出来就只能看到一句通用中文，定位不了是权限、无货还是限流。
+      const raw = String(d.detail || "").replace(/\s+/g, " ").slice(0, 180);
+      return `LLM 端点失败: ${d.model || ""} @ ${d.base_url || ""} (${d.error_kind || "failed"})${d.error ? ` · ${d.error}` : ""}${raw ? ` · 上游: ${raw}` : ""}`;
+    }
     case "tool_exception": return `工具异常: ${d.tool || ""} ${(d.error || "").slice(0, 80)}`;
     case "tool_http": return `HTTP ${d.method || "GET"} ${d.url || ""}`;
     case "tool_shell": return `$ ${(d.command || "").slice(0, 160)}`;
@@ -897,6 +902,23 @@ function elapsed(iso) {
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (s < 60) return `${s}s`;
   return `${Math.floor(s / 60)}m${s % 60}s`;
+}
+
+const preflighting = ref(false);
+const preflight = ref(null);
+
+async function runPreflight() {
+  if (preflighting.value) return;
+  preflighting.value = true;
+  try {
+    preflight.value = await api.taskPreflight(props.id);
+    toast(preflight.value.ok ? "端点正常，可以启动" : (preflight.value.reason || "端点异常"));
+  } catch (e) {
+    preflight.value = null;
+    toast("预检失败：" + (e?.message || e));
+  } finally {
+    preflighting.value = false;
+  }
 }
 
 async function ctl(action) {
@@ -1768,11 +1790,26 @@ function parseEventTs(ts) {
         </div>
         <div class="mission-actions" v-if="!readonly">
           <button @click="openEdit">编辑参数</button>
+          <button @click="runPreflight" :disabled="preflighting">{{ preflighting ? "预检中…" : "端点预检" }}</button>
           <button class="primary" @click="ctl('start')" :disabled="task.status === 'running'">启动</button>
           <button @click="ctl('pause')" :disabled="task.status !== 'running'">暂停</button>
           <button @click="ctl('stop')">停止</button>
         </div>
         <div v-else class="mission-actions readonly-hint">{{ authRoleRef === 'readonly' ? "只读模式" : "未认证" }}</div>
+      </div>
+      <div v-if="preflight" class="preflight-panel" :class="preflight.ok ? 'ok' : 'bad'">
+        <div class="pf-head">
+          <b>{{ preflight.ok ? "端点可用" : (preflight.blocking ? "端点不可用（会阻止启动）" : "端点异常（暂时）") }}</b>
+          <span>{{ preflight.reason }}</span>
+          <button type="button" class="pf-close" @click="preflight = null">×</button>
+        </div>
+        <div v-for="item in preflight.items || []" :key="item.provider_ref" class="pf-row">
+          <span class="pf-dot" :class="item.ok ? 'ok' : 'bad'"></span>
+          <b>{{ item.model || "-" }}</b>
+          <small>{{ item.base_url }}</small>
+          <span class="pf-kind">{{ item.ok ? "可用" : (item.reason || item.kind) }}</span>
+          <small v-if="!item.ok && item.detail" class="pf-detail">{{ item.detail }}</small>
+        </div>
       </div>
       <div class="mission-progress" :class="{ indeterminate: isCollecting }"><i :style="{ transform: `scaleX(${progressPct / 100})` }"></i></div>
     </div>

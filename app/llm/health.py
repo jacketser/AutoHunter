@@ -16,6 +16,11 @@ _BEHAVIOR_FAIL_THRESHOLD = max(1, int(os.environ.get("LLM_PROVIDER_BEHAVIOR_FAIL
 _FAILED_RETRY_SECONDS = max(1, int(os.environ.get("LLM_PROVIDER_FAILED_RETRY_SECONDS", "60")))
 _TRANSPORT_PROBE_SECONDS = max(1, int(os.environ.get("LLM_PROVIDER_PROBE_SECONDS", "120")))
 _BEHAVIOR_PROBE_SECONDS = max(1, int(os.environ.get("LLM_PROVIDER_BEHAVIOR_PROBE_SECONDS", "900")))
+# 权限类失败（Key 无权访问该分组/模型）重试无意义：默认压 1 小时再探测，
+# 避免每个 worker 都撞同一堵墙（实测某端点连续 2000+ 次 403 无权限）。
+_PERMISSION_RETRY_SECONDS = max(
+    60, int(os.environ.get("LLM_PROVIDER_PERMISSION_RETRY_SECONDS", "3600"))
+)
 
 
 def _cooldown_steps() -> list[int]:
@@ -323,6 +328,28 @@ def mark_provider_failed(
     now = _now()
     with _LOCK:
         row = _HEALTH.get(ref)
+        if str(kind or "").strip().lower() == "permission":
+            # 配置型失败：不是临时抖动，直接长冷却，保留原始报错供运维定位。
+            row = _HEALTH.setdefault(ref, {})
+            until = now + timedelta(seconds=_PERMISSION_RETRY_SECONDS)
+            prior = int(row.get("consecutive_failures") or 0)
+            row.update({
+                **_base_row(ref, base_url, model, protocol),
+                "transport_status": "cooldown",
+                "last_error": " ".join(str(error or "").split())[:500],
+                "error_kind": "permission",
+                "last_seen": _iso(now),
+                "consecutive_failures": prior + 1,
+                "cooldown_count": int(row.get("cooldown_count") or 0) + 1,
+                "cooldown_seconds": _PERMISSION_RETRY_SECONDS,
+                "cooldown_until": _iso(until),
+                "cooldown_until_ts": until.timestamp(),
+                "failed_retry_at_ts": 0,
+                "half_open_inflight": False,
+                "half_open_until_ts": 0,
+            })
+            _refresh_status(row, now)
+            return {**row, "transition": "permission_denied"}
         if str(kind or "").strip().lower() == "invalid_request":
             # A 400/422 describes this request, not endpoint availability. It
             # may still trigger same-call failover, but must not suppress the

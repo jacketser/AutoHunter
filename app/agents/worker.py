@@ -324,6 +324,7 @@ class Worker:
         consecutive_llm_failures = 0
         # 按 src_type 取预算：企业模式给更大深挖空间（110/60），edu 走量沿用 90/45。
         max_rounds, soft_rounds = self._route_rounds(*worker_config.rounds_for(self.src_type))
+        max_rounds, soft_rounds = self._adaptive_rounds(max_rounds, soft_rounds)
         while rounds < max_rounds:
             if self.cancel_event.is_set():
                 return self._cancelled_result(rounds)
@@ -407,6 +408,11 @@ class Worker:
             # 模型可能只回文本（思考），也可能带 tool_calls
             tool_calls = getattr(msg, "tool_calls", None)
             assistant_msg: dict[str, Any] = {"role": "assistant", "content": msg.content or ""}
+            # thinking 模式（DeepSeek 等）要求把 reasoning_content 原样回传，否则下一轮
+            # 带 tool_calls 的请求会被 400 拒绝。缺了它整轮对话直接断掉。
+            reasoning = getattr(msg, "reasoning_content", None)
+            if isinstance(reasoning, str) and reasoning:
+                assistant_msg["reasoning_content"] = reasoning
             if tool_calls:
                 assistant_msg["tool_calls"] = [
                     {
@@ -628,6 +634,10 @@ class Worker:
             deepen_lead=(self._finished or {}).get("deepen_lead", ""),
             reported_intel=self._reported_intel,
             reported_coverage=self._reported_coverage,
+            end_reason=(
+                "finished" if self._finished
+                else ("max_rounds" if rounds >= max_rounds else "exception")
+            ),
         )
 
     def _route_rounds(self, max_rounds: int, soft_rounds: int) -> tuple[int, int]:
@@ -648,6 +658,22 @@ class Worker:
             soft_rounds = min(soft_rounds, 18)
         return max(1, max_rounds), max(1, min(soft_rounds, max_rounds))
 
+    def _adaptive_rounds(self, max_rounds: int, soft_rounds: int) -> tuple[int, int]:
+        """按深挖台账自适应轮次预算。
+
+        前几轮既没打穿、也没上报任何新覆盖时，这一轮多半还是同样结局——
+        实测深挖第 4 轮起出洞率只有 0.9%，而每轮仍给满额预算（90/110 轮），
+        等于把最贵的资源投在最没产出的目标上。这里按「空转轮数」打折。
+        """
+        history = (self.deepen_context or {}).get("history") or []
+        if len(history) < 2:
+            return max_rounds, soft_rounds
+        barren = sum(1 for item in history if not (item.get("coverage") or 0))
+        if barren < 2:
+            return max_rounds, soft_rounds
+        factor = 0.5 if barren >= 3 else 0.7
+        return max(10, int(max_rounds * factor)), max(6, int(soft_rounds * factor))
+
     def _cancelled_result(self, rounds: int) -> WorkerResult:
         self._emit("worker_cancelled", target=self.target, round=rounds)
         return WorkerResult(
@@ -657,6 +683,7 @@ class Worker:
             summary="任务已被 pause/stop 控制面取消，结果由 orchestrator 丢弃。",
             rounds=rounds,
             error="worker cancelled by task control",
+            end_reason="cancelled",
             resume_context=self._build_resume_context(rounds),
         )
 
@@ -757,6 +784,7 @@ class Worker:
             error=error,
             failure_kind=failure_kind,
             retry_after_seconds=int(retry_after or 0),
+            end_reason="llm_interrupt",
             resume_context=resume,
         )
 
@@ -788,6 +816,21 @@ class Worker:
         ]
         if summary:
             parts.append(f"原始线索摘要：{summary[:800]}")
+        history = ctx.get("history") or []
+        if history:
+            parts.append("")
+            parts.append("⛔ 前几轮已经试过、并且确认打不穿的路径（不要再原地重试，换角度）：")
+            for item in history[-6:]:
+                n = item.get("n") or "?"
+                tried = str(item.get("directive") or "").strip()
+                cov = item.get("coverage")
+                tail = f"（该轮新覆盖 {cov} 条）" if isinstance(cov, int) and cov else ""
+                if tried:
+                    parts.append(f"- 第{n}轮：{tried[:300]}{tail}")
+            parts.append(
+                "上面这些路径要么已经走死、要么已被证明只有理论可能；"
+                "除非你有答案里没写的新证据（新凭证/新响应/新版本差异），否则不要重复。"
+            )
         parts += [
             "",
             "审核判定：线索真实有价值，但利用链没打穿，所以打回让你专门攻这一个点。",
@@ -1364,6 +1407,18 @@ class Worker:
             "endpoints": endpoints,
             "remaining": _safe_text(args.get("remaining"), 400),
         }
+        # 去重：同一路线 + 同一批端点重复上报没有新信息，只会灌满事件流和后续 worker 的
+        # 上下文（实测 coverage_reported 累积到 7463 条）。真正的新覆盖才记。
+        _sig = "|".join([
+            record["route"],
+            ";".join(sorted(f"{e.get('method','GET')} {e.get('path','')}" for e in endpoints)),
+        ])
+        _seen = getattr(self, "_coverage_sigs", None)
+        if _seen is None:
+            _seen = self._coverage_sigs = set()
+        if _sig in _seen:
+            return {"ok": True, "message": "这条覆盖已记录过，无需重复上报；继续补盲区或 finish。"}
+        _seen.add(_sig)
         self._reported_coverage.append(record)
         self._emit("coverage_reported", route=record["route"], summary=summary[:180], endpoints=len(endpoints))
         return {"ok": True, "message": "覆盖记录已记下，后续同站 worker 会看到摘要。继续补盲区或 finish。"}

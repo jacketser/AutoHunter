@@ -193,6 +193,9 @@ KILLSWEEP_DEDUP_SCAN_LIMIT = int(os.environ.get("KILLSWEEP_DEDUP_SCAN_LIMIT", "2
 # 同一目标因临时 LLM 错误回队的最大次数（内存级，不耗 retry_count）。
 # 超过则置 dead 收敛，避免模型持续抽风时目标无限回队空转。
 MAX_TRANSIENT_LLM_REQUEUE = int(os.environ.get("MAX_TRANSIENT_LLM_REQUEUE", "5"))
+# 深挖「无新证据就收敛」的轮次门槛：连续这么多轮没报出任何新覆盖路线，
+# 就不再自动深挖（实测第 4 轮起出洞率 0.9%，不如把预算留给别的目标）。
+DEEPEN_STOP_WITHOUT_EVIDENCE = int(os.environ.get("DEEPEN_STOP_WITHOUT_EVIDENCE", "2"))
 # FOFA 账号无效（key 失效/过期/无 F 点/权限）连续次数达到此阈值 → 自动暂停任务，
 # 避免持续空转刷无效请求。0 表示禁用该保护。
 FOFA_AUTH_FAIL_PAUSE_THRESHOLD = int(os.environ.get("FOFA_AUTH_FAIL_PAUSE_THRESHOLD", "3"))
@@ -2689,9 +2692,24 @@ class TaskRunner:
                     failure_kind in {
                         "model_behavior", "tool_argument",
                         "rate_limit", "timeout", "network", "upstream",
-                        "blocked", "unknown",
+                        "blocked", "permission", "unknown",
                     }
                     or self._is_transient_worker_error(error_text)
+                )
+            )
+            # LLM 基础设施失败（与「这个目标没洞」区分）：端点无权限/无货/限流/超时等，
+            # 属于环境问题，不应把目标判死，应回队等其它端点或恢复。
+            llm_infra_error = (
+                verdict == Verdict.error.value
+                and not findings
+                and not quota_llm_error
+                and (
+                    transient_llm_error
+                    or provider_cooldown
+                    or failure_kind in {
+                        "provider_cooldown", "permission", "rate_limit", "timeout",
+                        "network", "upstream", "blocked", "permission_denied",
+                    }
                 )
             )
             # 自动深挖回火标记（worker 突破有线索时设置，用于日志）。
@@ -2724,6 +2742,26 @@ class TaskRunner:
                         "model_role": str(runtime.get("model_role") or "挖掘模型"),
                     },
                 ))
+
+            # worker 终态埋点：此前只有 target_done 这种聚合事件，分不清是正常收尾、
+            # 超轮数、被重启打断还是 LLM 挂了，漏斗无法度量。
+            session.add(TaskEvent(
+                task_id=task_id,
+                agent="worker",
+                kind="worker_end",
+                level="info",
+                message="",
+                payload={
+                    "target_id": target_id,
+                    "verdict": verdict,
+                    "end_reason": str(result.get("end_reason") or ""),
+                    "rounds": int(result.get("rounds") or 0),
+                    "failure_kind": failure_kind,
+                    "findings": len(findings),
+                    "coverage": len(result.get("reported_coverage") or []),
+                    "error": error_text[:300],
+                },
+            ))
 
             # 落 Finding（含漏洞级去重；DB 唯一索引兜底，逐条 savepoint 容错并发重复）
             for f in findings:
@@ -2881,11 +2919,30 @@ class TaskRunner:
                 no_vuln_retry_reason = self._no_vuln_retry_reason(tgt)
                 task_row = await session.get(Task, task_id)
                 cap = deepen_cap_for(task_row)
+                # 本轮有没有产出「新证据」：上报了新的覆盖路线/接口，说明还没挖干；
+                # 一无所获还继续深挖就是纯粹烧钱（实测深挖第 4 轮起出洞率仅 0.9%）。
+                _round_coverage = result.get("reported_coverage") or []
+                _no_new_evidence = not _round_coverage
+                _deepen_converged = (
+                    _no_new_evidence
+                    and tgt.deepen_count >= DEEPEN_STOP_WITHOUT_EVIDENCE
+                )
                 if (_is_actionable_worker_deepen_lead(deepen_lead) and verdict == Verdict.no_vuln.value
-                        and tgt.deepen_count < cap):
+                        and tgt.deepen_count < cap and not _deepen_converged):
                     _prev_dctx = tgt.deepen_context or {}
                     _prev_origin_fid = _prev_dctx.get("from_finding_id") or ""
                     _prev_origin_src = _prev_dctx.get("source") or ""
+                    # 跨轮失败台账：每轮试过什么、卡在哪，逐轮累积，下一轮 worker 直接读。
+                    # 以前 deepen_context 每轮被整体覆盖，新一轮不知道前几轮试过哪些死路。
+                    _history = list(_prev_dctx.get("history") or [])
+                    if _prev_dctx.get("directive"):
+                        _history.append({
+                            "n": int(_prev_dctx.get("round") or len(_history) + 1),
+                            "directive": str(_prev_dctx.get("directive") or "")[:600],
+                            "result": "未打穿",
+                            "coverage": int(_prev_dctx.get("coverage_count") or 0),
+                        })
+                    _history = _history[-6:]
                     tgt.deepen_context = {
                         "directive": deepen_lead,
                         "vuln_type": "",
@@ -2894,6 +2951,9 @@ class TaskRunner:
                         # 链式深挖时携带上一轮 AI/人工深挖的前身 finding，使终态救回仍能定位原始线索
                         "from_finding_id": _prev_origin_fid,
                         "source": _prev_origin_src if _prev_origin_src in ("ai", "user") else "worker_lead",
+                        "round": tgt.deepen_count + 1,
+                        "coverage_count": len(_round_coverage),
+                        "history": _history,
                     }
                     tgt.deepen_count += 1
                     tgt.verdict = ""
@@ -2907,6 +2967,15 @@ class TaskRunner:
                     tgt.dead_reason = ""
                     # 事件里 message 只留 120 字，完整线索走 payload，供「未打穿线索」页回看。
                     auto_deepen_info = (tgt.host, tgt.deepen_count, deepen_lead[:120], deepen_lead)
+                elif _deepen_converged:
+                    # 连续多轮没新证据：停止自动深挖，明确记因，便于「未打穿线索」页复盘。
+                    tgt.status = "dead"
+                    tgt.assigned_worker = ""
+                    tgt.heartbeat_at = None
+                    tgt.last_error = ""
+                    tgt.dead_reason = (
+                        f"已深挖{tgt.deepen_count}轮且本轮无新增覆盖，按策略收敛（避免空转）"
+                    )[:300]
                 elif auto_converged:
                     tgt.status = "dead"
                     tgt.assigned_worker = ""
@@ -2958,6 +3027,22 @@ class TaskRunner:
                     f"LLM 持续异常：临时错误回队已达上限 {MAX_TRANSIENT_LLM_REQUEUE} 次，模型服务可能不稳定"
                 )[:300]
                 self._transient_llm_requeue.pop(target_id, None)
+            elif llm_infra_error and tgt.retry_count < MAX_RETRY:
+                # LLM 基础设施失败（端点无权限/无货/限流/超时）不是「这个目标没洞」，
+                # 以前直接置 dead，等于把一半目标误判死刑（实测 2371 个 error 收尾）。
+                # 这里保留回队重试，让池里其它端点有机会接手。
+                tgt.retry_count += 1
+                tgt.verdict = ""
+                tgt.status = "queued"
+                tgt.assigned_worker = ""
+                tgt.heartbeat_at = None
+                tgt.last_error = (error_text or "LLM 不可用")[:500]
+                tgt.dead_reason = ""
+                worker_requeue_info = (
+                    tgt.host,
+                    f"LLM 基础设施失败（{failure_kind or 'unknown'}）",
+                    tgt.retry_count,
+                )
             else:
                 tgt.status = "dead"  # error：置 dead 并记因，避免无声卡死
                 tgt.assigned_worker = ""

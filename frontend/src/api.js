@@ -290,6 +290,7 @@ export const api = {
   board: (id, opts = {}) => req("GET", `/api/tasks/${id}/board${qs(opts)}`),
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
   start: (id) => req("POST", `/api/tasks/${id}/start`),
+  taskPreflight: (id) => req("GET", `/api/tasks/${id}/llm-preflight`),
   pause: (id) => req("POST", `/api/tasks/${id}/pause`),
   stop: (id) => req("POST", `/api/tasks/${id}/stop`),
   // 任务置顶：单条 / 批量，仅 full 令牌可写（后端中间件拦 observer/readonly）。

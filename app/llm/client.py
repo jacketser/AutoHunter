@@ -747,10 +747,16 @@ def _dict_to_message(msg: dict[str, Any]) -> SimpleNamespace:
                 type=c.get("type", "function"),
                 function=SimpleNamespace(name=fn.get("name", ""), arguments=args or ""),
             ))
+    extra: dict[str, Any] = {}
+    # thinking 模式要求把上一轮 reasoning_content 原样回传，网关 dict 里带了就必须留着。
+    reasoning = msg.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        extra["reasoning_content"] = reasoning
     return SimpleNamespace(
         content="" if content is None else content,
         tool_calls=ns_calls or None,
         role=msg.get("role") or "assistant",
+        **extra,
     )
 
 
@@ -887,6 +893,26 @@ def _classify_error(e: Exception) -> LLMError:
     )):
         return LLMError(
             "auth", "LLM API Key 无效或无权限，请检查任务配置或服务端 .env。",
+            e, status=status, code=str(code), detail=detail,
+        )
+    # 聚合/市场型网关：该模型当前无人按折扣供货（常见 404）。属端点暂时不可用，
+    # 不能归成 invalid_request —— 那条路径不冷却端点，会让每个 worker 都撞同一堵墙。
+    if any(k in text for k in (
+        "no marketplace sellers", "marketplace sellers currently",
+        "estimated discount", "no available channel", "no available providers",
+    )):
+        return LLMError(
+            "upstream", "上游市场暂无可供货卖家（该模型当前无货），稍后重试或更换端点。",
+            e, status=status, code=str(code), detail=detail,
+        )
+    # 网关明确拒绝该 Key 的分组/模型权限（常见 403 "No permission to access group vip"）。
+    # 这是配置问题，重试无用且不该当安全策略拦截；长期冷却，逼运维换 Key/模型。
+    if any(k in text for k in (
+        "no permission to access group", "no permission to access model",
+        "permission denied for group", "group permission", "无权访问分组",
+    )):
+        return LLMError(
+            "permission", "该 API Key 无权访问此模型/分组，请更换 Key 或模型后重试。",
             e, status=status, code=str(code), detail=detail,
         )
     if status == 403 or any(k in text for k in (

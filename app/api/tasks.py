@@ -1297,11 +1297,33 @@ async def hosts_summary(task_id: str, session: AsyncSession = Depends(get_sessio
     }
 
 
+@router.get("/{task_id}/llm-preflight")
+async def task_llm_preflight(task_id: str, session: AsyncSession = Depends(get_session)):
+    """启动前端点预检：确认任务实际用的 LLM 端点现在能不能干活。
+
+    先挡下「Key 无权限 / 模型不存在 / 上游无货」这类硬失败，别让 worker 一个个撞墙
+    （实测 59% 的目标曾因端点不可用被判 error）。
+    """
+    from app.llm.preflight import preflight_task
+
+    task = await session.get(Task, task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    return await preflight_task(task)
+
+
 @router.post("/{task_id}/start", response_model=TaskResponse)
 async def start_task(task_id: str, session: AsyncSession = Depends(get_session)):
     task = await session.get(Task, task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
+    from app.llm.preflight import preflight_task
+
+    # 硬失败（Key 无权限 / 模型不存在 / 没有端点配置）直接拒绝启动，并带上上游原始报错。
+    # 暂时性失败（限流/无货/网络）只放行，交给运行时的冷却与回队处理。
+    probe = await preflight_task(task)
+    if probe.get("blocking"):
+        raise HTTPException(400, f"LLM 端点不可用，已阻止启动：{probe.get('reason')}")
     task.status = "running"
     # 重启即清空 FOFA 账号失败计数与错误标记：用户通常已换/续了 key，
     # 否则旧计数 ≥ 阈值会导致刚启动又被自动暂停。
