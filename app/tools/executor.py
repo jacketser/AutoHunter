@@ -1097,6 +1097,65 @@ class ToolExecutor:
         """编码/解码/哈希分析（纯内存，无外部副作用）。详见 tools/decoder.py。"""
         return _decode_transform(value, mode)
 
+    # ---- OOB 带外验证（盲打场景取证）----
+    def oob_new(self) -> dict[str, Any]:
+        """申请一个唯一带外子域，用于证明盲 SSRF / 盲命令执行 / XXE / 盲注。"""
+        from app.tools.oob import OobError, OobSession
+
+        session = getattr(self, "_oob", None)
+        if session is None:
+            session = OobSession()
+            self._oob = session
+        try:
+            domain = session.create()
+        except OobError as e:
+            return {
+                "ok": False,
+                "error": str(e)[:300],
+                "guidance": "带外服务暂不可用。改用稳定时间盲或落地文件回读取证；都不行就写 deepen_lead 交棒。",
+            }
+        return {
+            "ok": True,
+            "domain": domain,
+            "usage": (
+                f"把 <任意标记>.{domain} 填进可疑参数/请求头/文件名/DNS 查询里。"
+                "例如 http://<标记>.{d}/、Host: <标记>.{d}、filename=<标记>.{d}.txt。"
+                "触发后用 oob_poll 查是否回连。"
+            ).replace("{d}", domain),
+            "hint": "标记用能一眼看懂目的的词，如 ssrf、xxe、cmd、oast。",
+        }
+
+    def oob_poll(self) -> dict[str, Any]:
+        """查询带外回连记录；有记录即等价于服务端真实发起了请求/解析。"""
+        from app.tools.oob import OobError
+
+        session = getattr(self, "_oob", None)
+        if session is None or not getattr(session, "domain", ""):
+            return {
+                "ok": False,
+                "error": "还没有申请子域，请先调用 oob_new",
+                "guidance": "先 oob_new 拿域名，再把域名塞进 payload 触发，最后回来 oob_poll。",
+            }
+        try:
+            hits = session.poll()
+        except OobError as e:
+            return {
+                "ok": False,
+                "error": str(e)[:300],
+                "guidance": "带外查询失败，可隔几秒再 poll 一次；仍失败就用时间盲/落地回读。",
+            }
+        return {
+            "ok": True,
+            "domain": session.domain,
+            "count": len(hits),
+            "hits": hits,
+            "guidance": (
+                "有 hits 说明目标服务器真实发起了 DNS/HTTP 回连，可直接作为 SSRF/盲 RCE/XXE/盲注证据提交；"
+                if hits else
+                "暂无回连。确认 payload 真的带上了域名（不要被编码/过滤吞掉），必要时换参数位置再试一次。"
+            ),
+        }
+
     # ---- fofa_lookup（只读资产测绘，确认归属 + 探攻击面）----
     def fofa_lookup(self, query: str = "", size: int = 10) -> dict[str, Any]:
         """对任务选定的测绘引擎发一次只读查询，返回命中规模和样本

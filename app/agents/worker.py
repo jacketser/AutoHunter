@@ -30,6 +30,7 @@ from app.schemas import Finding, Verdict, WorkerResult
 from app.tools.executor import ToolExecutor
 from app.tools.schemas import (
     JS_ANALYZER_TOOL_SCHEMAS,
+    OOB_TOOL_SCHEMAS,
     SESSION_TOOL_SCHEMAS,
     TOOL_SCHEMAS,
 )
@@ -350,7 +351,7 @@ class Worker:
             rounds += 1
             try:
                 self._emit("llm_round_start", round=rounds)
-                tools = list(TOOL_SCHEMAS)
+                tools = list(TOOL_SCHEMAS) + OOB_TOOL_SCHEMAS
                 # 会话保持工具全模式开放：拿到泄露/用户凭证登录后固化登录态再深挖。
                 tools += SESSION_TOOL_SCHEMAS
                 if self._js_tool_enabled:
@@ -999,6 +1000,21 @@ class Worker:
                     proxy=str(result.get("proxy_label") or result.get("proxy") or ""),
                     remaining=result.get("remaining"),
                 )
+            return result
+
+        if name == "oob_new":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.oob_new()
+            if result.get("ok"):
+                self._emit("oob_created", round=rnd, domain=result.get("domain", ""))
+            return result
+
+        if name == "oob_poll":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.oob_poll()
+            if result.get("count"):
+                self._emit("oob_hit", round=rnd, count=result.get("count"),
+                           hits=[h.get("host", "") for h in (result.get("hits") or [])[:3]])
             return result
 
         if name == "report_intel":

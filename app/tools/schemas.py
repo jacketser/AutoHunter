@@ -297,6 +297,26 @@ JS_ANALYZER_TOOL_SCHEMAS = [
 ]
 
 
+OOB_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "oob_new",
+            "description": "申请一个唯一带外域名（dnslog），用于证明盲打类漏洞：SSRF、盲命令执行/盲 RCE、XXE、盲注、反序列化。拿到域名后把它塞进可疑参数或请求头里触发，再用 oob_poll 看是否回连。有回连才算实锤，不要只靠响应猜测。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "oob_poll",
+            "description": "查询带外回连记录。返回的 hits 里每条是一个真实到达的 DNS/HTTP 请求，可直接作为盲打漏洞的证据链提交。首次触发后等 2-5 秒再查。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+
 SESSION_TOOL_SCHEMAS = [
     {
         "type": "function",
