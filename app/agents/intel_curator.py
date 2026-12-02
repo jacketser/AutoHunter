@@ -105,13 +105,21 @@ def assess_intel(kind: str, match_key: str, payload: dict, summary: str = "", co
     reasons: list[str] = []
 
     # 通用硬伤
-    if kind not in {"cred", "fingerprint", "endpoint", "profile"}:
+    if kind not in {"cred", "fingerprint", "endpoint", "profile", "avoid"}:
         reasons.append("未知情报类型")
     if match_key in _BAD_MATCH_KEYS:
         reasons.append("match_key 为空或过于泛化")
     if not payload:
         reasons.append("payload 为空")
-    if _contains_low_signal(summary, str(payload)):
+    # 负面模式（avoid）本身就是「失败结论」，不能被这条规则拦掉；
+    # 反过来它要保证模式文本够具体，否则沉淀下来也没法指导行动。
+    if kind == "avoid":
+        pattern = _text(payload.get("pattern") or summary)
+        if len(pattern) < 6:
+            reasons.append("负面模式过短，无法复用")
+        if _text(payload.get("category")).lower() not in {"llm", "network", "waf", "deepen", "budget", "no_vuln", "other"}:
+            reasons.append("负面模式类别未知")
+    elif _contains_low_signal(summary, str(payload)):
         reasons.append("摘要/内容包含低价值或失败结论")
 
     # 按类型轻量校验

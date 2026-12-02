@@ -841,6 +841,48 @@ async def requeue_hard_targets(
     return {"ok": True, **stats, "by_task": by_task}
 
 
+@router.get("/{task_id}/retro")
+async def task_retro(
+    task_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """任务复盘：聚合死因聚类 / 深挖空转 / LLM 失败 / 情报贡献。
+
+    纯 SQL 聚合 + 模板渲染，不调用 LLM，所以可以随便看。
+    """
+    from app.agents import retro as retro_lib
+
+    task = await session.get(Task, task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    data = await retro_lib.build_retro(session, task_id)
+    data["task"] = {"id": task.id, "name": task.name, "status": task.status}
+    return data
+
+
+@router.post("/{task_id}/retro")
+async def task_retro_persist(
+    task_id: str,
+    request: Request,
+    apply: bool = Query(True, description="false=只预览，不写入情报库"),
+    session: AsyncSession = Depends(get_session),
+):
+    """生成复盘并把成簇的失败模式沉淀为负面模式情报（kind=avoid）。"""
+    from app.agents import retro as retro_lib
+
+    task = await session.get(Task, task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    data = await retro_lib.build_retro(session, task_id)
+    data["task"] = {"id": task.id, "name": task.name, "status": task.status}
+    if apply:
+        data["persisted"] = await retro_lib.persist_avoid_intel(session, task_id, data)
+    else:
+        data["persisted"] = []
+    return data
+
+
 @router.get("/hard-targets")
 async def global_hard_targets(
     request: Request,
@@ -1494,7 +1536,11 @@ async def pause_task(task_id: str, session: AsyncSession = Depends(get_session))
 
 
 @router.post("/{task_id}/stop", response_model=TaskResponse)
-async def stop_task(task_id: str, session: AsyncSession = Depends(get_session)):
+async def stop_task(
+    task_id: str,
+    retro: bool = Query(True, description="停止后自动复盘并沉淀负面模式"),
+    session: AsyncSession = Depends(get_session),
+):
     task = await session.get(Task, task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
@@ -1507,4 +1553,14 @@ async def stop_task(task_id: str, session: AsyncSession = Depends(get_session)):
         # 状态已经落库。收尾失败（主循环早先带着异常退出、回队写库失败）
         # 不能再变成 500，否则前端不刷新，徽章继续停在运行中。
         logger.exception("stop task runner failed task=%s", task_id)
+    # 停止即复盘：纯聚合不花 token，把这次的失败模式沉淀成负面情报。
+    # 失败不影响停止语义，记日志即可。
+    if retro:
+        try:
+            from app.agents import retro as retro_lib
+
+            data = await retro_lib.build_retro(session, task_id)
+            await retro_lib.persist_avoid_intel(session, task_id, data)
+        except Exception:
+            logger.exception("task retro failed task=%s", task_id)
     return _task_to_dto(task)

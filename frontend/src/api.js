@@ -290,6 +290,8 @@ export const api = {
   board: (id, opts = {}) => req("GET", `/api/tasks/${id}/board${qs(opts)}`),
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
   hardTargetsRequeue: (payload) => req("POST", "/api/tasks/hard-targets/requeue", payload),
+  taskRetro: (id) => req("GET", `/api/tasks/${id}/retro`),
+  taskRetroPersist: (id, apply = true) => req("POST", `/api/tasks/${id}/retro?apply=${apply ? "true" : "false"}`),
   start: (id) => req("POST", `/api/tasks/${id}/start`),
   taskPreflight: (id) => req("GET", `/api/tasks/${id}/llm-preflight`),
   cloneTask: (id, name) => req("POST", `/api/tasks/${id}/clone`, name ? { name } : {}),

@@ -5052,3 +5052,38 @@ h3 { font-size: var(--fs-md);  font-weight: 600; }
 .rb-label { color: var(--muted); }
 .rb-limit { display: inline-flex; align-items: center; gap: 5px; color: var(--faint); }
 .rb-limit input { width: 64px; }
+/* ---------- 任务复盘面板 ---------- */
+.retro-panel { margin: 12px 0 4px; display: flex; flex-direction: column; gap: 12px; }
+.retro-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.retro-head b { font-size: var(--fs-lg); }
+.retro-verdict { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--muted); max-width: 70ch; line-height: 1.6; }
+.retro-act { display: flex; gap: 8px; }
+.retro-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.retro-cards > div {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;
+}
+.retro-cards span { font-size: var(--fs-xs); color: var(--faint); }
+.retro-cards b { font-size: 1.15rem; }
+.retro-block {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.retro-block h4 { margin: 0 0 8px; font-size: var(--fs-sm); color: var(--muted); font-weight: 600; }
+.retro-row {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  font-size: var(--fs-sm); padding: 5px 0; border-top: 1px dashed var(--border-soft);
+}
+.retro-row:first-of-type { border-top: 0; }
+.retro-cat {
+  font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--radius-sm);
+  background: var(--nav); color: var(--muted);
+}
+.retro-cat.llm { color: var(--danger); background: var(--danger-bg); }
+.retro-cat.network { color: var(--warn); background: var(--warn-bg); }
+.retro-cat.waf { color: var(--info); background: var(--info-bg); }
+.retro-pattern { font-family: var(--mono, ui-monospace, monospace); word-break: break-all; }
+.retro-row small { color: var(--faint); }
+@media (max-width: 720px) {
+  .retro-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

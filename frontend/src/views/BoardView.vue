@@ -904,6 +904,39 @@ function elapsed(iso) {
   return `${Math.floor(s / 60)}m${s % 60}s`;
 }
 
+// ===== 复盘 =====
+const retro = ref(null);
+const retroLoading = ref(false);
+const retroSaving = ref(false);
+
+async function openRetro() {
+  tab.value = "retro";
+  retroLoading.value = true;
+  try {
+    retro.value = await api.taskRetro(props.id);
+  } catch (e) {
+    retro.value = null;
+    toast("复盘加载失败：" + (e?.message || e));
+  } finally {
+    retroLoading.value = false;
+  }
+}
+
+async function persistRetro() {
+  if (retroSaving.value) return;
+  retroSaving.value = true;
+  try {
+    const res = await api.taskRetroPersist(props.id, true);
+    retro.value = res;
+    const n = (res?.persisted || []).length;
+    toast(n ? `已沉淀 ${n} 条负面模式` : "没有达到阈值的失败聚类，未新增沉淀");
+  } catch (e) {
+    toast("沉淀失败：" + (e?.message || e));
+  } finally {
+    retroSaving.value = false;
+  }
+}
+
 const preflighting = ref(false);
 const preflight = ref(null);
 
@@ -1984,12 +2017,70 @@ function parseEventTs(ts) {
         <span class="tab-long">已驳回</span><span class="tab-short">驳回</span>
         <i v-if="rejectedCount">{{ rejectedCount }}</i>
       </button>
+      <button type="button" role="tab" :aria-selected="tab === 'retro'" :class="{ active: tab === 'retro' }" @click="openRetro()">
+        <span class="tab-long">复盘</span><span class="tab-short">复盘</span>
+      </button>
       <button type="button" role="tab" :aria-selected="tab === 'archived'" :class="{ active: tab === 'archived', 'has-write': archivedWriteCount }" @click="tab = 'archived'">
         <span class="tab-long">AI 未采纳</span><span class="tab-short">AI 未采纳</span>
         <i v-if="archivedCount">{{ archivedCount }}</i>
         <em v-if="archivedWriteCount" class="write-flag">写删 {{ archivedWriteCount }}</em>
       </button>
     </div>
+
+    <section v-if="tab === 'retro'" class="retro-panel">
+      <div v-if="retroLoading" class="empty sm">正在聚合…</div>
+      <template v-else-if="retro">
+        <header class="retro-head">
+          <div>
+            <b>任务复盘</b>
+            <p class="retro-verdict">{{ retro.verdict }}</p>
+          </div>
+          <div class="retro-act">
+            <button type="button" @click="openRetro" :disabled="retroLoading">重新聚合</button>
+            <button type="button" class="primary" @click="persistRetro" :disabled="retroSaving">
+              {{ retroSaving ? "沉淀中…" : "沉淀为负面模式" }}
+            </button>
+          </div>
+        </header>
+
+        <div class="retro-cards">
+          <div><span>目标</span><b>{{ retro.targets.total }}</b></div>
+          <div><span>有效漏洞</span><b>{{ retro.findings.effective }}</b></div>
+          <div><span>死目标聚类</span><b>{{ (retro.failure_clusters || []).length }}</b></div>
+          <div><span>深挖空转</span><b>{{ retro.deepen_waste.count }}</b></div>
+          <div><span>LLM 失败事件</span><b>{{ retro.llm_failures }}</b></div>
+        </div>
+
+        <div v-if="(retro.failure_clusters || []).length" class="retro-block">
+          <h4>失败聚类（同类死因）</h4>
+          <div v-for="c in retro.failure_clusters" :key="c.pattern" class="retro-row">
+            <span class="retro-cat" :class="c.category">{{ c.category }}</span>
+            <b>{{ c.count }}×</b>
+            <span class="retro-pattern">{{ c.pattern }}</span>
+            <small>{{ (c.samples || []).join("、") }}</small>
+          </div>
+        </div>
+        <div v-else class="empty sm">没有成簇的失败死因</div>
+
+        <div v-if="retro.deepen_waste.count" class="retro-block">
+          <h4>深挖空转（≥2 轮没出洞）</h4>
+          <div v-for="w in retro.deepen_waste.top" :key="w.host + w.deepen_count" class="retro-row">
+            <b>#{{ w.deepen_count }}</b>
+            <span class="retro-pattern">{{ w.host }}</span>
+            <small>{{ w.reason }}</small>
+          </div>
+        </div>
+
+        <div v-if="(retro.contributed_intel || []).length" class="retro-block">
+          <h4>本任务贡献的情报（别人会复用）</h4>
+          <div v-for="(it, i) in retro.contributed_intel" :key="i" class="retro-row">
+            <span class="retro-cat">{{ it.kind }}</span>
+            <span class="retro-pattern">{{ it.summary || it.match_key }}</span>
+          </div>
+        </div>
+      </template>
+      <div v-else class="empty sm">暂无复盘数据</div>
+    </section>
 
     <div v-if="searchEnabled" class="search-strip">
       <div class="search-box">

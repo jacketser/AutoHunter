@@ -110,6 +110,10 @@ def _dedup_hash(kind: str, match_key: str, payload: dict) -> str:
         sig = f"{payload.get('path', '')}|{payload.get('vuln_type', '')}"
     elif kind == "fingerprint":
         sig = f"{payload.get('tactic', '')}"
+    elif kind == "avoid":
+        # 负面模式按「模式文本」去重：不同死因必须各自成条，
+        # 否则会全部塌成一条（profile 分支的 key/value 对 avoid 恒为空）。
+        sig = f"{payload.get('pattern', '')}|{payload.get('category', '')}"
     else:  # profile
         sig = f"{payload.get('key', '')}|{payload.get('value', '')}"
     raw = f"{kind}|{match_key}|{sig}".lower()
@@ -133,7 +137,7 @@ async def record_intel(
     try:
         kind = (kind or "").strip().lower()
         match_key = _clip((match_key or "").strip().lower(), 255)
-        if kind not in ("cred", "fingerprint", "endpoint", "profile") or not match_key:
+        if kind not in ("cred", "fingerprint", "endpoint", "profile", "avoid") or not match_key:
             return False
         if not isinstance(payload, dict) or not payload:
             return False
@@ -182,7 +186,9 @@ async def lookup_intel(
     返回 {cred:[], fingerprint:[], endpoint:[], profile:[]}，每类按 verified优先+hit_count 排序、限量。
     任何失败降级返回空 dict。
     """
-    out: dict[str, list[Intel]] = {"cred": [], "fingerprint": [], "endpoint": [], "profile": []}
+    out: dict[str, list[Intel]] = {
+        "cred": [], "fingerprint": [], "endpoint": [], "profile": [], "avoid": [],
+    }
     try:
         root = (root or "").strip().lower()
         fps = [f for f in (fingerprints or []) if f]
@@ -196,6 +202,17 @@ async def lookup_intel(
                     .limit(_MAX_PER_KIND)
                 )).scalars().all()
                 out[kind] = list(rows)
+
+        # avoid（负面模式）：本域沉淀的 + 全局的，都注入
+        rows = (await session.execute(
+            select(Intel).where(
+                Intel.kind == "avoid",
+                Intel.match_key.in_([root, "global"] if root else ["global"]),
+            )
+            .order_by(Intel.hit_count.desc(), Intel.last_seen.desc())
+            .limit(_MAX_PER_KIND)
+        )).scalars().all()
+        out["avoid"] = list(rows)
 
         # fingerprint / endpoint 按系统指纹命中
         if fps:
@@ -220,10 +237,18 @@ def render_intel_block(intel: dict[str, list[Intel]]) -> str:
     fp = intel.get("fingerprint") or []
     ep = intel.get("endpoint") or []
     profile = intel.get("profile") or []
-    if not (cred or fp or ep or profile):
+    avoid = intel.get("avoid") or []
+    if not (cred or fp or ep or profile or avoid):
         return ""
 
     lines = ["# 情报库命中（其它 worker 沉淀的可复用情报，按可信度排序）"]
+
+    if avoid:
+        lines.append("\n## ⛔ 负面模式（同类目标上已证明打不动，别重复这套）")
+        for it in avoid:
+            p = it.payload or {}
+            tag = f"[{p.get('category', 'other')}]"
+            lines.append(f"- {tag} {it.summary or p.get('pattern', '')}（命中 {it.hit_count or 1} 次）")
 
     if fp:
         lines.append("\n## 同类系统打法（历史出洞验证）")
@@ -250,7 +275,15 @@ def render_intel_block(intel: dict[str, list[Intel]]) -> str:
             p = it.payload or {}
             lines.append(f"- {p.get('key', '')}: {p.get('value', '')}")
 
-    lines.append("\n注意：情报仅供参考、可能已失效；它只是其中一个攻击面，别因此忽略其它洞，也别盲目照搬。")
+    # 结尾提示要跟内容匹配：只有负面模式时不能说「别盲目照搬（情报）」，
+    # 那是鼓励照抄；负面模式的语义正好相反——这条路子已经走死了。
+    if avoid and not (cred or fp or ep or profile):
+        lines.append(
+            "\n以上是同类目标反复验证过的死路：不要原样重来。换入口/换认证路径/换攻击面，"
+            "确有新证据（新凭证、新版本、新响应差异）才值得再试；否则直接收尾并写清卡点。"
+        )
+    else:
+        lines.append("\n注意：情报仅供参考、可能已失效；它只是其中一个攻击面，别因此忽略其它洞，也别盲目照搬。")
     block = "\n".join(lines)
     # 硬字数上限，防膨胀。
     if len(block) > _MAX_INJECT_CHARS:
