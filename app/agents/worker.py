@@ -29,6 +29,7 @@ from app.llm.client import LLMClient, LLMError, llm_error_event_fields
 from app.schemas import Finding, Verdict, WorkerResult
 from app.tools.executor import ToolExecutor
 from app.tools.schemas import (
+    IDENTITY_TOOL_SCHEMAS,
     JS_ANALYZER_TOOL_SCHEMAS,
     OOB_TOOL_SCHEMAS,
     SESSION_TOOL_SCHEMAS,
@@ -351,7 +352,7 @@ class Worker:
             rounds += 1
             try:
                 self._emit("llm_round_start", round=rounds)
-                tools = list(TOOL_SCHEMAS) + OOB_TOOL_SCHEMAS
+                tools = list(TOOL_SCHEMAS) + OOB_TOOL_SCHEMAS + IDENTITY_TOOL_SCHEMAS
                 # 会话保持工具全模式开放：拿到泄露/用户凭证登录后固化登录态再深挖。
                 tools += SESSION_TOOL_SCHEMAS
                 if self._js_tool_enabled:
@@ -1002,11 +1003,53 @@ class Worker:
                 )
             return result
 
+        if name == "identity_set":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.identity_set(
+                name=args.get("name", ""),
+                cookies=args.get("cookies") or None,
+                headers=args.get("headers") or None,
+                activate=args.get("activate", True) is not False,
+            )
+            if result.get("ok"):
+                self._emit("identity_set", round=rnd, name=result.get("name", ""),
+                           message=f"登记身份 {result.get('name', '')}")
+            return result
+
+        if name == "identity_use":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.identity_use(args.get("name", ""))
+            if result.get("ok"):
+                self._emit("identity_switch", round=rnd, name=result.get("active", ""),
+                           message=f"切换身份 {result.get('active', '')}")
+            return result
+
+        if name == "compare_as":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.compare_as(
+                url=(args.get("url") or "").strip(),
+                identities=args.get("identities") or [],
+                method=args.get("method", "GET"),
+                headers=args.get("headers") or None,
+                data=args.get("data"),
+                json_body=args.get("json_body"),
+                follow_redirects=bool(args.get("follow_redirects")),
+            )
+            names = "/".join(result.get("identities") or [])
+            self._emit(
+                "identity_compare", round=rnd,
+                identities=result.get("identities") or [],
+                identical=bool(result.get("identical")),
+                message=f"身份对比 {names} → 响应{'一致' if result.get('identical') else '有差异'}",
+            )
+            return result
+
         if name == "oob_new":
             self._mark_tool_used(name, rnd)
             result = self.executor.oob_new()
             if result.get("ok"):
-                self._emit("oob_created", round=rnd, domain=result.get("domain", ""))
+                self._emit("oob_created", round=rnd, domain=result.get("domain", ""),
+                           message=f"申请带外域名 {result.get('domain', '')}")
             return result
 
         if name == "oob_poll":
@@ -1014,7 +1057,8 @@ class Worker:
             result = self.executor.oob_poll()
             if result.get("count"):
                 self._emit("oob_hit", round=rnd, count=result.get("count"),
-                           hits=[h.get("host", "") for h in (result.get("hits") or [])[:3]])
+                           hits=[h.get("host", "") for h in (result.get("hits") or [])[:3]],
+                           message=f"带外回连 {result.get('count')} 条")
             return result
 
         if name == "report_intel":

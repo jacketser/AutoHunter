@@ -297,6 +297,59 @@ JS_ANALYZER_TOOL_SCHEMAS = [
 ]
 
 
+IDENTITY_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "identity_set",
+            "description": "登记一个命名身份（如 a / b / admin），保存它的 cookie 和鉴权头。验证越权/IDOR 必须有至少两个真实账号：先用不同账号登录或拿到不同 token，分别登记成 a、b，再对比同一接口的返回。只用一个账号说自己越权了，不算洞。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "身份名，用 a / b / admin / user1 这类短名"},
+                    "cookies": {"type": "object", "description": "该身份的 cookie 键值对", "additionalProperties": {"type": "string"}},
+                    "headers": {"type": "object", "description": "该身份的鉴权头，如 Authorization: Bearer xxx", "additionalProperties": {"type": "string"}},
+                    "activate": {"type": "boolean", "description": "登记后是否立即切换为该身份，默认 true", "default": True},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "identity_use",
+            "description": "切换当前默认身份。之后不带 identity 参数的 http_request 都用这个身份发请求。测越权时在 A、B 之间来回切会很频繁，也可以用 compare_as 一次比完。",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "要切换到的身份名"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_as",
+            "description": "用多个身份依次请求同一个 URL，返回状态码/长度/内容哈希/响应片段和差异结论。这是证明越权/IDOR 的首选工具：一次调用完成 A、B 两个身份的请求与比对，不用自己切身份再肉眼对齐两坨响应。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "要对比的完整 URL（同接口，参数尽量带别人的对象 id）"},
+                    "identities": {"type": "array", "items": {"type": "string"}, "description": "参与对比的身份名，2-3 个，例如 a 和 b"},
+                    "method": {"type": "string", "description": "HTTP 方法，默认 GET", "default": "GET"},
+                    "headers": {"type": "object", "description": "额外请求头，可选", "additionalProperties": {"type": "string"}},
+                    "data": {"type": "string", "description": "请求体（表单或原始字符串），可选"},
+                    "json_body": {"type": "object", "description": "JSON 请求体，可选"},
+                    "follow_redirects": {"type": "boolean", "default": False},
+                },
+                "required": ["url", "identities"],
+            },
+        },
+    },
+]
+
+
 OOB_TOOL_SCHEMAS = [
     {
         "type": "function",

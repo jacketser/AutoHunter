@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import selectors
 import signal
@@ -274,6 +275,11 @@ class ToolExecutor:
         self._over_cap: bool = False   # 一旦确认超上限即置位：work_dir 只增不删，此后直接短路不再全扫
         self._cookie_hub: Any = None
         self._relogin_retrying = False
+        # 多身份：越权/IDOR 必须用 A、B 两个登录态对同一接口做对比才证得出来。
+        # _identities 存每个身份的 cookie jar + 鉴权头快照，_active_identity 是当前生效的那个。
+        # 空串表示沿用旧的单会话语义（session_set 直接写 _session_cookies）。
+        self._identities: dict[str, dict[str, Any]] = {}
+        self._active_identity: str = ""
 
     def cancel_running(self) -> None:
         """协作取消：置取消信号 + 杀子进程。仅用于控制面真取消（pause/stop/超时）。
@@ -661,6 +667,7 @@ class ToolExecutor:
         confirm_destructive: Any = False,
         confirm_reason: str = "",
         _proxy_retried: bool = False,
+        identity: str = "",
     ) -> dict[str, Any]:
         # LLM 可能把 headers 传成非 dict 形态（list["K: V"] / "K: V\nK2: V2" / None），
         # 直接喂给 dict()/httpx 会抛 "dictionary update sequence element..." 崩掉整个 agent。
@@ -668,11 +675,24 @@ class ToolExecutor:
         # 代理重试必须回传原始 headers：下面会把 Cookie 从头里挪走。
         raw_headers = headers
         headers = _normalize_headers(headers)
+        # 指定身份则先切过去（切换时会把上一位的会话态存回它自己的槽位）
+        if identity and identity != self._active_identity:
+            if identity not in self._identities:
+                return {
+                    "ok": False,
+                    "error": f"身份 {identity} 未登记",
+                    "identities": sorted(self._identities.keys()),
+                    "guidance": "先用 identity_set 登记该账号的 cookie/鉴权头，再用 identity=... 指定。",
+                }
+            self._identity_save_current()
+            if not self._identity_load(identity):
+                return {"ok": False, "error": f"身份 {identity} 加载失败"}
         incoming_cookie = _pop_header(headers, "Cookie")
         overlay = _parse_cookie_header(incoming_cookie)
         files_norm = _normalize_files(files, self.work_dir)
         hub = self._cookie_hub
-        if hub is not None and not self._relogin_retrying:
+        # 多身份场景下不能拉全局 hub：那会把本目标的公共登录态盖到当前身份上，串号。
+        if hub is not None and not self._relogin_retrying and not self._active_identity:
             try:
                 hub.pull(self)
             except Exception:
@@ -787,6 +807,8 @@ class ToolExecutor:
             pass
         if session_applied:
             result["session_applied"] = session_applied
+        if self._active_identity:
+            result["identity"] = self._active_identity
         if session_updated:
             result["session_cookies_updated"] = session_updated
         replayed = self._maybe_rotate_on_waf(
@@ -980,6 +1002,231 @@ class ToolExecutor:
             pass
         return updated
 
+    # ---- 多身份（越权/IDOR 取证）----
+    def _identity_snapshot(self) -> dict[str, Any]:
+        return {
+            "jar": [dict(e) for e in self._cookie_jar],
+            "headers": dict(self._session_headers),
+            "at": time.time(),
+        }
+
+    def _identity_save_current(self) -> None:
+        """把当前生效的会话态写回它所属的身份槽。"""
+        if self._active_identity:
+            self._identities[self._active_identity] = self._identity_snapshot()
+
+    def _identity_load(self, name: str) -> bool:
+        snap = self._identities.get(name)
+        if snap is None:
+            return False
+        self._cookie_jar = [dict(e) for e in (snap.get("jar") or [])]
+        self._session_headers = dict(snap.get("headers") or {})
+        self._rebuild_cookie_map()
+        self._active_identity = name
+        return True
+
+    def _identity_write_material(
+        self,
+        cookies: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None,
+        clear: bool = False,
+    ) -> None:
+        """把 cookie/头写进当前（临时切换出来的）jar 槽位。"""
+        host = self._target_host()
+        if clear:
+            self._cookie_jar = []
+            self._session_headers = {}
+            self._rebuild_cookie_map()
+        if isinstance(cookies, dict):
+            for k, v in cookies.items():
+                if isinstance(k, str):
+                    self._put_cookie_entry(k, str(v)[:4096], domain=host, path="/")
+        if isinstance(headers, dict):
+            for k, v in headers.items():
+                if not isinstance(k, str):
+                    continue
+                if k.lower() == "cookie":
+                    for ck, cv in _parse_cookie_header(str(v)).items():
+                        self._put_cookie_entry(ck, cv, domain=host, path="/")
+                    continue
+                if k in self._session_headers or len(self._session_headers) < _SESSION_MAX_HEADERS:
+                    self._session_headers[k] = str(v)[:4096]
+
+    def identity_set(
+        self,
+        name: str,
+        cookies: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        """登记一个命名身份（如 a/b/admin），用于越权对比。"""
+        try:
+            label = str(name or "").strip()[:32]
+            if not label:
+                return {"ok": False, "error": "name 不能为空，建议用 a / b / admin / user1 这类短名"}
+            self._identity_save_current()
+            snap = self._identities.get(label) or {"jar": [], "headers": {}}
+            saved_jar, saved_headers = self._cookie_jar, self._session_headers
+            saved_active = self._active_identity
+            try:
+                self._cookie_jar = [dict(e) for e in (snap.get("jar") or [])]
+                self._session_headers = dict(snap.get("headers") or {})
+                self._active_identity = label
+                self._rebuild_cookie_map()
+                self._identity_write_material(cookies, headers)
+                self._identities[label] = self._identity_snapshot()
+            finally:
+                self._cookie_jar, self._session_headers = saved_jar, saved_headers
+                self._active_identity = saved_active
+                self._rebuild_cookie_map()
+            if activate:
+                self._identity_load(label)
+            return {
+                "ok": True,
+                "name": label,
+                "active": self._active_identity or "",
+                "identities": sorted(self._identities.keys()),
+                "cookies": sorted({
+                    e["name"] for e in (self._identities.get(label) or {}).get("jar") or []
+                }),
+                "guidance": (
+                    "身份已登记。越权验证要点：用 compare_as 让同一 URL 分别以各身份发一次，"
+                    "若 A 身份拿到的是 B 的数据，才算越权实锤。"
+                ),
+            }
+        except Exception as e:
+            return {"ok": False, "error": f"identity_set 异常: {type(e).__name__}: {e}"}
+
+    def identity_use(self, name: str) -> dict[str, Any]:
+        """切换当前默认身份（之后不带 identity 的 http_request 都用它）。"""
+        label = str(name or "").strip()
+        if not label:
+            return {"ok": False, "error": "name 不能为空"}
+        if label == "" or label not in self._identities:
+            return {
+                "ok": False,
+                "error": f"身份 {label} 未登记",
+                "identities": sorted(self._identities.keys()),
+            }
+        self._identity_save_current()
+        if not self._identity_load(label):
+            return {"ok": False, "error": f"身份 {label} 加载失败"}
+        return {
+            "ok": True,
+            "active": label,
+            "identities": sorted(self._identities.keys()),
+            "guidance": "已切换；后续 http_request 自动携带该身份，讲清你现在以谁的身份在测。",
+        }
+
+    def identity_list(self) -> dict[str, Any]:
+        self._identity_save_current()
+        return {
+            "ok": True,
+            "active": self._active_identity or "",
+            "identities": [
+                {
+                    "name": name,
+                    "cookies": sorted({e["name"] for e in (snap.get("jar") or [])}),
+                    "headers": sorted((snap.get("headers") or {}).keys()),
+                }
+                for name, snap in sorted(self._identities.items())
+            ],
+        }
+
+    def compare_as(
+        self,
+        url: str,
+        identities: Optional[list[str]] = None,
+        method: str = "GET",
+        headers: Optional[dict[str, str]] = None,
+        data: Optional[str] = None,
+        json_body: Optional[Any] = None,
+        follow_redirects: bool = False,
+    ) -> dict[str, Any]:
+        """用多个身份依次请求同一 URL，返回差异对比。
+
+        越权/IDOR 的核心证明：同一接口，A 和 B 拿到的数据不一样，且 A 拿到了 B 的东西。
+        一次调用完成多次请求，省得模型自己切身份、自己比对两坨响应。
+        """
+        names = [str(n).strip() for n in (identities or []) if str(n).strip()][:3]
+        if len(names) < 2:
+            return {
+                "ok": False,
+                "error": "至少需要两个身份，例如 identities=[\"a\",\"b\"]",
+                "identities": sorted(self._identities.keys()),
+            }
+        missing = [n for n in names if n not in self._identities]
+        if missing:
+            return {
+                "ok": False,
+                "error": f"未登记的身份: {missing}",
+                "identities": sorted(self._identities.keys()),
+                "guidance": "先用 identity_set 登记每个账号的 cookie/鉴权头。",
+            }
+
+        per: dict[str, Any] = {}
+        for name in names:
+            resp = self.http_request(
+                url, method=method, headers=headers, data=data,
+                json_body=json_body, follow_redirects=follow_redirects,
+                identity=name,
+            )
+            if not resp.get("ok"):
+                per[name] = {
+                    "ok": False,
+                    "status": resp.get("status_code"),
+                    "error": str(resp.get("error") or "")[:200],
+                }
+                continue
+            body = str(resp.get("body") or "")
+            per[name] = {
+                "ok": True,
+                "status": resp.get("status_code"),
+                "len": int(resp.get("body_len") or len(body)),
+                "hash": hashlib.sha1(body.encode("utf-8", "ignore")).hexdigest()[:12],
+                "sample": body[:240],
+            }
+
+        states = [v.get("status") for v in per.values() if v.get("ok")]
+        hashes = {v.get("hash") for v in per.values() if v.get("ok")}
+        identical = len(states) == len(per) and len(hashes) == 1
+        status_list = [int(s) for s in states if isinstance(s, int)]
+        denied = [s for s in status_list if s in (401, 403)]
+        allowed = [s for s in status_list if s < 400]
+        if not per or not any(v.get("ok") for v in per.values()):
+            verdict = "全部身份请求失败：先确认 cookie/鉴权头有效、目标可达"
+        elif denied and allowed:
+            verdict = (
+                "状态码不一致：无权限身份被拒（401/403）、有权限身份放行。"
+                "继续确认放行的身份拿到的确实是受限/他人数据，这才是越权证据。"
+            )
+        elif identical and not denied:
+            verdict = (
+                "各身份都拿到完全相同的响应。注意：这不等于安全——"
+                "如果这个对象本应只属于某个用户/租户/管理员，那么低权身份也能拿到它，"
+                "正是访问控制缺失（水平/垂直越权）。核对对象归属；若确属公共资源才不是洞。"
+            )
+        elif len(set(states)) > 1:
+            verdict = "状态码不同：存在鉴权/权限差异，确认高权限身份拿到的是不是受限/他人数据"
+        else:
+            verdict = "同一状态码但响应体不同：可能按身份返回不同数据，核对低权身份是否读到了他人/受限内容"
+
+        return {
+            "ok": True,
+            "url": url,
+            "method": method.upper(),
+            "identities": names,
+            "per_identity": per,
+            # identical 只表示「各身份响应一模一样」，既可能是公共资源，也可能是访问控制缺失，
+            # 必须结合对象归属判断；不要把它当安全结论。
+            "identical": identical,
+            "verdict": verdict,
+            "guidance": (
+                "只有「用 A 身份拿到 B 的数据」或「低权拿到管理功能」才算越权实锤；"
+                "响应一致就不是洞，别提交。取证时把两个身份的请求响应都贴进 submit_finding。"
+            ),
+        }
+
     def session_set(
         self,
         cookies: Optional[dict[str, str]] = None,
@@ -1045,6 +1292,16 @@ class ToolExecutor:
             lines.append(f"- 会话态：持有 cookie {cookies}，鉴权头 {headers}（http_request 自动携带）")
         else:
             lines.append("- 会话态：暂无登录态（拿到凭证后用 session_set 登记）")
+        if self._identities:
+            self._identity_save_current()
+            labels = []
+            for name in sorted(self._identities):
+                mark = "（当前）" if name == self._active_identity else ""
+                labels.append(f"{name}{mark}")
+            lines.append(
+                "- 已登记身份：" + "、".join(labels)
+                + "。越权对比用 compare_as(url, [\"a\",\"b\"])，别只用一个身份下结论。"
+            )
         # 工作笔记
         if self._worker_notes:
             lines.append("- 工作笔记：")
@@ -1055,11 +1312,19 @@ class ToolExecutor:
 
     def export_resume_state(self) -> dict[str, Any]:
         """导出可跨 worker 续挖的进度快照（笔记 + 会话态）。"""
+        self._identity_save_current()
         return {
             "worker_notes": self._worker_notes or "",
             "session_cookies": dict(self._session_cookies or {}),
             "session_cookie_jar": [dict(e) for e in self._cookie_jar],
             "session_headers": dict(self._session_headers or {}),
+            # 多个身份要一起续上，否则断点续挖后越权对比就没 B 账号了
+            "identities": {
+                name: {"jar": [dict(e) for e in (snap.get("jar") or [])],
+                       "headers": dict(snap.get("headers") or {})}
+                for name, snap in self._identities.items()
+            },
+            "active_identity": self._active_identity or "",
         }
 
     def restore_resume_state(
