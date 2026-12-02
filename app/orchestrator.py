@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import dedup
+from app.agents import auth_bootstrap
 from app.agents import collector
 from app.agents import intel as intel_lib
 from app.agents import playbook_router
@@ -2141,6 +2142,11 @@ class TaskRunner:
                     "leaked_creds": tgt.leaked_creds or [],
                     "auth_context": tgt.auth_context or None,
                     "user_auth": tgt.auth_context or None,
+                    # 任务里可能绑了多个账号（A/B 测试账号）：按「一条绑定=一个身份」拆开传下去，
+                    # worker 启动时各自登记成身份，越权对比才有第二个真实身份可用。
+                    "auth_extra": auth_bootstrap.match_auth_contexts_each(
+                        tgt.url or url, getattr(task_obj, "auth_bindings", None), task_obj.manual_targets
+                    ) if getattr(task_obj, "auth_bindings", None) else [],
                 }
                 if tgt.auth_status:
                     self._live[target_id]["auth"] = (tgt.auth_status or {}).get("status") or ""

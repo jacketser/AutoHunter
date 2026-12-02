@@ -1118,6 +1118,88 @@ class ToolExecutor:
             "guidance": "已切换；后续 http_request 自动携带该身份，讲清你现在以谁的身份在测。",
         }
 
+    def register_account(
+        self,
+        identity: str,
+        url: str,
+        method: str = "POST",
+        data: Optional[str] = None,
+        json_body: Optional[Any] = None,
+        headers: Optional[dict[str, str]] = None,
+        follow_redirects: bool = True,
+    ) -> dict[str, Any]:
+        """注册一个测试账号，并把拿到的会话直接登记成命名身份。
+
+        关键点是「隔离」：注册必须用一个干净的会话槽位，不能把主账号的 cookie 带过去，
+        否则新账号会顶着旧登录态、拿回来的会话也不可信。注册成功后自动 identity_set，
+        之后就能直接 compare_as 做越权对比，不用手工复制 cookie。
+        """
+        label = str(identity or "").strip()[:32]
+        if not label:
+            return {"ok": False, "error": "identity 不能为空，建议用 b / c 这类短名"}
+        target = str(url or "").strip()
+        if not target:
+            return {"ok": False, "error": "url 不能为空：填注册接口的完整地址"}
+
+        # 保存现场：当前身份状态、jar、活动身份、全局 cookie hub
+        self._identity_save_current()
+        saved_jar = self._cookie_jar
+        saved_headers = self._session_headers
+        saved_active = self._active_identity
+        saved_hub = self._cookie_hub
+        try:
+            self._cookie_jar = []
+            self._session_headers = {}
+            self._active_identity = ""
+            self._cookie_hub = None      # 注册期不拉公共登录态，保证是真正的新会话
+            self._rebuild_cookie_map()
+            resp = self.http_request(
+                target, method=method, headers=headers, data=data,
+                json_body=json_body, follow_redirects=follow_redirects,
+            )
+            cookies = {e["name"]: e["value"] for e in self._cookie_jar}
+            sess_headers = dict(self._session_headers)
+        finally:
+            self._cookie_jar = saved_jar
+            self._session_headers = saved_headers
+            self._active_identity = saved_active
+            self._cookie_hub = saved_hub
+            self._rebuild_cookie_map()
+
+        if not resp.get("ok"):
+            return {
+                "ok": False,
+                "error": f"注册请求失败：{str(resp.get('error') or '')[:200]}",
+                "guidance": "确认注册接口、方法、字段名；需要验证码/短信的先解决验证码再重试。",
+            }
+        if not cookies and not sess_headers:
+            return {
+                "ok": False,
+                "status": resp.get("status_code"),
+                "body_head": str(resp.get("body") or "")[:300],
+                "error": "注册请求有响应，但没拿到任何会话（无 Set-Cookie、也无鉴权头）",
+                "guidance": (
+                    "可能注册成功但需要再走一步登录，或会话放在 JSON body 里（如 token 字段）。"
+                    "把 token 用 identity_set 的 headers 手工登记成身份。"
+                ),
+            }
+
+        reg = self.identity_set(label, cookies=cookies, headers=sess_headers, activate=False)
+        return {
+            "ok": bool(reg.get("ok")),
+            "identity": label,
+            "status": resp.get("status_code"),
+            "cookies": sorted(cookies.keys()),
+            "headers": sorted(sess_headers.keys()),
+            "body_head": str(resp.get("body") or "")[:200],
+            "identities": sorted(self._identities.keys()),
+            "guidance": (
+                f"测试账号已注册并登记为身份 {label}。现在可以用 "
+                f"compare_as(url, [\"a\",\"{label}\"]) 对比同一接口，"
+                "用主账号读新账号的对象来验证越权；新账号名里带 SRC_TEST_ 便于识别和清理。"
+            ),
+        }
+
     def identity_list(self) -> dict[str, Any]:
         self._identity_save_current()
         return {

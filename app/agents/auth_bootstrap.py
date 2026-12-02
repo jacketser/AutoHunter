@@ -295,6 +295,44 @@ def resolve_auth_context_for_target(
     return ctx
 
 
+def match_auth_contexts_each(
+    url: str,
+    bindings: Any,
+    manual_lines: list[str] | None = None,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """把绑定的凭证按「一条绑定 = 一个账号」拆开，供多身份越权对比使用。
+
+    match_auth_to_target 会把命中的多条 binding 合并成一个上下文（适合单账号登录），
+    但两个测试账号必须各自独立，否则 A 的 cookie 会把 B 的盖掉。这里逐条匹配、互不合并。
+    """
+    norms = normalize_bindings(bindings)
+    if not norms:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in norms:
+        res = match_auth_to_target(url, [item], manual_lines)
+        if not res.matched:
+            continue
+        ctx = dict(res.context or {})
+        if not (ctx.get("cookies") or ctx.get("headers") or ctx.get("username")):
+            continue
+        # 去重：同一份 cookie/authorization 只登记一次
+        sig = "|".join(sorted((ctx.get("cookies") or {}).keys())) + str(ctx.get("authorization") or "")
+        sig += str(sorted((ctx.get("cookies") or {}).values()))[:120]
+        if sig in seen:
+            continue
+        seen.add(sig)
+        ctx["matched"] = True
+        ctx["matched_by"] = res.matched_by
+        ctx["binding_target"] = res.binding_target
+        out.append(ctx)
+        if len(out) >= max(1, limit):
+            break
+    return out
+
+
 # ---- 启动必试 ----
 
 @dataclass

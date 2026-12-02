@@ -236,6 +236,36 @@ class Worker:
             **payload,
         )
 
+    def _register_bound_identities(self) -> None:
+        """把任务里绑定的多套账号登记成命名身份（主账号是 a，其余 b/c）。
+
+        只登记已经带着 cookie / Authorization 的绑定：这类是现成会话，直接能用。
+        带用户名密码的绑定需要额外登录一轮，仍由既有 auth 流程处理，这里不重复登录。
+        """
+        extras = (self.target_meta or {}).get("auth_extra") or []
+        if not extras:
+            return
+        primary = (self.target_meta or {}).get("user_auth") or {}
+        slots = "abc"
+        idx = 0
+        # 主账号（若已带会话）登记为 a
+        if primary and (primary.get("cookies") or primary.get("headers")):
+            if self.executor.identity_set("a", cookies=primary.get("cookies") or None,
+                                          headers=primary.get("headers") or None,
+                                          activate=False).get("ok"):
+                self._emit("identity_set", name="a", message="登记身份 a（任务绑定凭证）")
+                idx = 1
+        for ctx in extras[: max(0, 3 - idx)]:
+            if not (ctx.get("cookies") or ctx.get("headers")):
+                continue
+            name = slots[idx] if idx < len(slots) else f"id{idx}"
+            if self.executor.identity_set(name, cookies=ctx.get("cookies") or None,
+                                          headers=ctx.get("headers") or None,
+                                          activate=False).get("ok"):
+                self._emit("identity_set", name=name,
+                           message=f"登记身份 {name}（任务绑定凭证 {ctx.get('binding_target') or ''}）")
+                idx += 1
+
     def _playbook_block(self) -> str:
         """目标打法路由：编排层生成的短路线块。"""
         return (self.target_meta or {}).get("playbook_block") or ""
@@ -294,6 +324,9 @@ class Worker:
             self._emit("auth_status", used=True, matched=True, status="login_fail",
                        kinds=[], reason=f"凭据启动异常: {type(e).__name__}: {e}"[:300],
                        message=f"凭据启动异常: {e}")
+
+        # 任务里绑定的其它测试账号 → 各自登记成身份（b/c），越权对比直接可用
+        self._register_bound_identities()
 
         # 上一轮 LLM 中断留下的进度：笔记 + 会话态先恢复，再开挖
         self._restore_interrupt_progress()
@@ -1001,6 +1034,23 @@ class Worker:
                     proxy=str(result.get("proxy_label") or result.get("proxy") or ""),
                     remaining=result.get("remaining"),
                 )
+            return result
+
+        if name == "register_account":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.register_account(
+                identity=args.get("identity", ""),
+                url=(args.get("url") or "").strip(),
+                method=args.get("method", "POST"),
+                data=args.get("data"),
+                json_body=args.get("json_body"),
+                headers=args.get("headers") or None,
+                follow_redirects=args.get("follow_redirects", True) is not False,
+            )
+            if result.get("ok"):
+                self._emit("account_registered", round=rnd,
+                           identity=result.get("identity", ""),
+                           message=f"注册测试账号并登记为身份 {result.get('identity', '')}")
             return result
 
         if name == "identity_set":

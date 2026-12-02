@@ -301,6 +301,26 @@ IDENTITY_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "register_account",
+            "description": "注册一个测试账号并把拿到的会话自动登记成身份。注册全程用干净会话（不带主账号 cookie），成功后可直接 compare_as 做越权对比。适用：注册接口无验证码、验证码可读、邮箱/手机可收、或站点允许自助注册；账号名建议带 SRC_TEST_ 便于识别与清理。遇到短信/图形验证码过不去就不要硬凑，改用用户提供的第二个账号。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "identity": {"type": "string", "description": "给新账号起个身份名，如 b"},
+                    "url": {"type": "string", "description": "注册接口完整地址（不是登录页）"},
+                    "method": {"type": "string", "default": "POST"},
+                    "data": {"type": "string", "description": "表单字符串，如 username=SRC_TEST_x&password=..."},
+                    "json_body": {"type": "object", "description": "JSON 请求体（与 data 二选一）"},
+                    "headers": {"type": "object", "description": "额外请求头", "additionalProperties": {"type": "string"}},
+                    "follow_redirects": {"type": "boolean", "default": True, "description": "注册后通常 302 到登录页，建议 true 以吸收整条链的 Set-Cookie"},
+                },
+                "required": ["identity", "url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "identity_set",
             "description": "登记一个命名身份（如 a / b / admin），保存它的 cookie 和鉴权头。验证越权/IDOR 必须有至少两个真实账号：先用不同账号登录或拿到不同 token，分别登记成 a、b，再对比同一接口的返回。只用一个账号说自己越权了，不算洞。",
             "parameters": {
