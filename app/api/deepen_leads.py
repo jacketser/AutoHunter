@@ -13,10 +13,11 @@ import json
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dto import DeepenRequeueRequest
 from app.db.models import Target, Task, TaskEvent, to_cst_iso
 from app.db.session import get_session
 
@@ -191,4 +192,100 @@ async def list_deepen_leads(
         "limit": safe_limit,
         "offset": safe_offset,
         "has_more": safe_offset + len(items) < total,
+    }
+
+
+@router.post("/{event_id}/requeue")
+async def requeue_deepen_lead(
+    event_id: int,
+    body: DeepenRequeueRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """把一条「未打穿」线索打回深挖：站点重新入队，带该线索作为定向指令。
+
+    这条路径不依赖 Finding（worker 自动深挖本来就没有前身 finding），
+    所以直接按 target 层复位：清终态、带 directive、优先级拉高，等编排层派 worker。
+    """
+    ev = await session.get(TaskEvent, event_id)
+    if ev is None or ev.kind != DEEPEN_KIND:
+        raise HTTPException(404, "线索不存在")
+
+    host, count, lead = _parse_event(ev.message, ev.payload)
+    payload = ev.payload if isinstance(ev.payload, dict) else {}
+    target_id = str(payload.get("target_id") or "")
+    tgt: Target | None = None
+    if target_id:
+        tgt = await session.get(Target, target_id)
+        if tgt is not None and tgt.task_id != ev.task_id:
+            tgt = None
+    if tgt is None and host:
+        tgt = (await session.execute(
+            select(Target).where(Target.task_id == ev.task_id, Target.host == host)
+        )).scalars().first()
+    if tgt is None:
+        raise HTTPException(404, "找不到对应的目标，可能已被删除")
+
+    directive = ((body.directive if body else None) or lead or "").strip()
+    if not directive:
+        raise HTTPException(400, "这条线索没有可用指令，请手动填写后再打回")
+
+    task = await session.get(Task, ev.task_id)
+    if task is not None and task.status == "stopped":
+        raise HTTPException(400, "任务已停止，请先启动任务再打回深挖")
+
+    # 复用台账结构：把上一轮记录进 history，保证新一轮 worker 知道已经试过什么
+    prev = dict(tgt.deepen_context or {})
+    history = list(prev.get("history") or [])
+    if prev.get("directive"):
+        history.append({
+            "n": int(prev.get("round") or len(history) + 1),
+            "directive": str(prev.get("directive") or "")[:600],
+            "result": "未打穿",
+            "coverage": int(prev.get("coverage_count") or 0),
+        })
+
+    tgt.deepen_count = int(tgt.deepen_count or 0) + 1
+    tgt.deepen_context = {
+        "directive": directive,
+        "vuln_type": "",
+        "original_title": "",
+        "original_summary": (lead or directive)[:1000],
+        "from_finding_id": "",
+        "source": "user_lead",
+        "round": tgt.deepen_count,
+        "coverage_count": 0,
+        "history": history[-6:],
+    }
+    tgt.status = "queued"
+    tgt.verdict = ""
+    tgt.assigned_worker = ""
+    tgt.heartbeat_at = None
+    tgt.retry_count = 0
+    tgt.last_error = ""
+    tgt.dead_reason = ""
+    tgt.priority_score = float(tgt.priority_score or 0) + 100.0
+    tgt.priority_reason = f"[人工打回#{tgt.deepen_count}] {directive[:80]}"
+
+    session.add(TaskEvent(
+        task_id=ev.task_id,
+        agent="orchestrator",
+        kind="deepen_requeued",
+        level="info",
+        message=f"人工打回深挖：{tgt.host}（第 {tgt.deepen_count} 轮）{directive[:80]}",
+        payload={
+            "target_id": tgt.id,
+            "host": tgt.host,
+            "deepen_count": tgt.deepen_count,
+            "directive": directive[:2000],
+            "from_event_id": event_id,
+        },
+    ))
+    await session.commit()
+
+    return {
+        "ok": True,
+        "target_id": tgt.id,
+        "host": tgt.host,
+        "deepen_count": tgt.deepen_count,
+        "status": tgt.status,
     }

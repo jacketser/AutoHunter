@@ -147,6 +147,25 @@ async function openEdit(task) {
     alert(`加载任务失败：${e?.message || e}`);
   }
 }
+// ===== 复制任务：只复制配置，不复制目标与漏洞 =====
+const cloning = ref(new Set());
+
+async function cloneOne(t) {
+  if (cloning.value.has(t.id)) return;
+  const next = new Set(cloning.value);
+  next.add(t.id);
+  cloning.value = next;
+  try {
+    const created = await api.cloneTask(t.id);
+    toast(`已复制为「${created.name}」`);
+    await load();
+    cloning.value = new Set([...cloning.value].filter((id) => id !== t.id));
+  } catch (e) {
+    alert(`复制失败：${e?.message || e}`);
+    cloning.value = new Set([...cloning.value].filter((id) => id !== t.id));
+  }
+}
+
 // ===== 删除任务：二次确认 + 输入 full 令牌校验 =====
 const delTarget = ref(null);       // 待删除的任务对象（弹窗打开时非空）
 const delToken = ref("");          // 用户输入的 full 令牌
@@ -364,6 +383,9 @@ watch(hasRunning, () => syncPoller());
               {{ toggling.has(t.id) ? "…" : (t.is_top ? "取消置顶" : "置顶") }}
             </button>
             <button class="mini-action" type="button" @click.stop="openEdit(t)">编辑参数</button>
+            <button class="mini-action" type="button" :disabled="cloning.has(t.id)" @click.stop="cloneOne(t)">
+              {{ cloning.has(t.id) ? "复制中…" : "复制" }}
+            </button>
             <button class="mini-action danger" type="button" @click.stop="askDelete(t)">删除</button>
           </div>
           <span class="task-chevron" aria-hidden="true">›</span>

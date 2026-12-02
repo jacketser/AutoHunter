@@ -44,6 +44,58 @@ const form = reactive({
   skip_site_recon: false,
   skip_recon_touched: false,   // 用户是否手动调过这个开关（调过就不再自动跟随凭据）
 });
+// ===== 从现有任务载入配置（当作模板用） =====
+const templateId = ref("");
+const taskOptions = ref([]);
+const loadedHint = ref("");
+
+function formatVulnTypes(list) {
+  return Array.isArray(list) ? list.filter(Boolean).join(",") : (list || "");
+}
+
+async function loadFromTask(id) {
+  templateId.value = id || "";
+  if (!id) return;
+  const src = taskOptions.value.find((t) => t.id === id);
+  if (!src) return;
+  // 只预填「可复用配置」，不带目标清单（目标按新任务重新搜集）
+  form.name = src.name ? `${src.name} 副本` : form.name;
+  form.src_type = src.src_type || form.src_type;
+  form.vuln_types = formatVulnTypes(src.vuln_types) || form.vuln_types;
+  form.src_rules = src.src_rules || "";
+  form.target_source = src.target_source || form.target_source;
+  form.engine = src.engine || "";
+  form.fofa_query = src.fofa_query || "";
+  form.concurrency = src.concurrency ?? form.concurrency;
+  form.deepen_cap = src.deepen_cap ?? form.deepen_cap;
+  form.auto_killsweep = src.auto_killsweep !== false;
+  const mc = src.model_config_data || {};
+  if (mc.inherit_global) {
+    form.model_mode = "inherit";
+  } else if (Array.isArray(mc.providers) && mc.providers.length) {
+    form.model_mode = "pool";
+    taskProviders.value = mc.providers.map((p, i) => ({
+      ...p,
+      name: p.name || `llm-${i + 1}`,
+      enabled: p.enabled !== false,
+      api_key: "",          // 后端只回 key_ref，不回明文，留空表示沿用
+      key_ref: p.key_ref || "",
+    }));
+  } else {
+    form.model_mode = "single";
+    form.base_url = mc.base_url || "";
+    form.model = mc.model || "";
+    form.protocol = mc.protocol || "auto";
+    form.api_key = "";
+    form.key_ref = mc.key_ref || "";
+  }
+  if (mc.prompt_version) form.prompt_version = mc.prompt_version;
+  const fc = src.fofa_config || {};
+  form.max_pages = fc.max_pages ?? form.max_pages;
+  form.intent_mode = fc.intent_mode ?? form.intent_mode;
+  loadedHint.value = `已载入「${src.name}」的配置：模型、引擎、查询、并发、深挖次数（目标清单不复制）`;
+}
+
 const taskProviders = ref([]);
 const singleModels = ref([]);
 const singleModelsLoading = ref(false);
@@ -309,6 +361,12 @@ async function submit() {
 }
 
 onMounted(async () => {
+  // 模板下拉的数据源：现有任务（失败不影响新建）
+  api.listTasks().then((list) => {
+    taskOptions.value = (Array.isArray(list) ? list : [])
+      .map((t) => ({ ...t }))
+      .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "zh"));
+  }).catch(() => {});
   try {
     const s = await api.getSettings();
     if (!form.base_url) form.base_url = s.llm?.base_url || "";
@@ -353,9 +411,18 @@ onMounted(async () => {
             <small>名称给自己看；口径决定审核红线</small>
           </header>
           <div class="create-grid">
+            <label>从现有任务载入（可选）
+              <select :value="templateId" @change="loadFromTask($event.target.value)">
+                <option value="">不载入，手工填</option>
+                <option v-for="t in taskOptions" :key="t.id" :value="t.id">
+                  {{ t.name }}
+                </option>
+              </select>
+            </label>
             <label>任务名称
               <input v-model="form.name" required :placeholder="form.src_type === 'enterprise' ? '企业 SRC 批量挖掘' : 'EduSRC 批量挖掘'" />
             </label>
+            <p v-if="loadedHint" class="create-mini">{{ loadedHint }}</p>
             <div class="create-field">
               <span>SRC 口径</span>
               <div class="llm-mode-switch create-seg" role="radiogroup" aria-label="SRC 口径">

@@ -9,6 +9,7 @@ from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dto import (
+    CloneTaskRequest,
     CreateTaskRequest,
     DirectiveRequest,
     TaskModelsProbeRequest,
@@ -547,6 +548,53 @@ async def create_task(req: CreateTaskRequest, session: AsyncSession = Depends(ge
         fofa_config=fofa_cfg, concurrency=_clamp_task_concurrency(req.concurrency),
         deepen_cap=clamp_deepen_cap(req.deepen_cap),
         auto_killsweep=req.auto_killsweep is not False,
+        status="created",
+    )
+    session.add(task)
+    await session.commit()
+    await session.refresh(task)
+    return _task_to_dto(task)
+
+
+@router.post("/{task_id}/clone", response_model=TaskResponse)
+async def clone_task(
+    task_id: str,
+    body: CloneTaskRequest | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """复制任务：只复制配置（模型/引擎/查询/并发/深挖次数等），不复制目标与漏洞。
+
+    新建任务要重填一堆参数，实际用起来大多是「换个 FOFA 查询再跑一遍」，
+    所以给一个一键复制；新任务状态为 created，不自动启动。
+    """
+    src = await session.get(Task, task_id)
+    if not src:
+        raise HTTPException(404, "任务不存在")
+
+    # 引擎配置里的运行时计数不能带过去（否则新任务一启动就被旧失败计数卡住）
+    fofa_cfg = dict(src.fofa_config or {})
+    for key in (
+        "fofa_auth_fail_count", "daily_limit_count", "daily_limit_until",
+        "daily_limit_exhausted", "last_fofa_error",
+    ):
+        fofa_cfg.pop(key, None)
+
+    name = ((body.name if body else "") or f"{src.name} 副本").strip()[:120]
+    task = Task(
+        name=name,
+        src_type=src.src_type,
+        vuln_types=list(src.vuln_types or []),
+        src_rules=src.src_rules or "",
+        target_source=src.target_source,
+        engine=src.engine or "",
+        fofa_query=src.fofa_query or "",
+        manual_targets=list(src.manual_targets or []),
+        auth_bindings=src.auth_bindings or [],
+        model_config_json=dict(src.model_config_json or {}),
+        fofa_config=fofa_cfg,
+        concurrency=src.concurrency,
+        deepen_cap=src.deepen_cap,
+        auto_killsweep=src.auto_killsweep,
         status="created",
     )
     session.add(task)

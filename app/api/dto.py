@@ -72,6 +72,16 @@ class PartialModelConfigDTO(BaseModel):
     providers: Optional[list[dict[str, Any]]] = None
 
 
+class CloneTaskRequest(BaseModel):
+    """复制任务：只复制配置，不复制目标/漏洞/事件。"""
+    name: Optional[str] = Field(None, max_length=120)
+
+
+class DeepenRequeueRequest(BaseModel):
+    """把一条「未打穿」线索打回深挖，可改写指令。"""
+    directive: Optional[str] = Field(None, max_length=4000)
+
+
 class TaskModelsProbeRequest(BaseModel):
     base_url: Optional[str] = None
     api_key: Optional[str] = None

@@ -97,6 +97,31 @@ function statusTone(s) {
   return "";
 }
 
+const requeueing = ref(new Set());
+
+async function requeue(row) {
+  if (requeueing.value.has(row.id)) return;
+  if (!row.lead) {
+    alert("这条历史线索没有存下完整指令，请先手动补一条深挖指令。");
+    return;
+  }
+  if (!confirm(`确认把 ${row.host} 打回深挖？\n\n指令：${row.lead.slice(0, 200)}`)) return;
+  const next = new Set(requeueing.value);
+  next.add(row.id);
+  requeueing.value = next;
+  try {
+    const res = await api.requeueDeepenLead(row.id);
+    toast(`已打回深挖：${res.host}（第 ${res.deepen_count} 轮）`);
+    await reload();
+  } catch (e) {
+    alert(`打回失败：${e?.message || e}`);
+  } finally {
+    const rest = new Set(requeueing.value);
+    rest.delete(row.id);
+    requeueing.value = rest;
+  }
+}
+
 async function copyLead(row) {
   const text = row.lead || "";
   if (!text) return;
@@ -206,6 +231,9 @@ onActivated(() => {
           <div class="dl-actions">
             <router-link :to="`/task/${row.task_id}`" class="dl-link">打开看板</router-link>
             <button v-if="row.lead" type="button" class="dl-link" @click="copyLead(row)">复制指令</button>
+            <button type="button" class="dl-link go" :disabled="requeueing.has(row.id)" @click="requeue(row)">
+              {{ requeueing.has(row.id) ? "打回中…" : "打回深挖" }}
+            </button>
           </div>
         </div>
         <div class="ir-side">
@@ -250,6 +278,8 @@ onActivated(() => {
   font-size: var(--fs-xs); color: var(--accent-ink); text-decoration: none;
 }
 .dl-link:hover { text-decoration: underline; }
+.dl-link.go { font-weight: 600; }
+.dl-link:disabled { opacity: .5; cursor: not-allowed; text-decoration: none; }
 @media (max-width: 720px) {
   .dl-row { grid-template-columns: 1fr; gap: 8px; }
   .ir-side { align-items: flex-start; text-align: left; flex-direction: row; gap: 10px; flex-wrap: wrap; }

@@ -291,6 +291,7 @@ export const api = {
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
   start: (id) => req("POST", `/api/tasks/${id}/start`),
   taskPreflight: (id) => req("GET", `/api/tasks/${id}/llm-preflight`),
+  cloneTask: (id, name) => req("POST", `/api/tasks/${id}/clone`, name ? { name } : {}),
   pause: (id) => req("POST", `/api/tasks/${id}/pause`),
   stop: (id) => req("POST", `/api/tasks/${id}/stop`),
   // 任务置顶：单条 / 批量，仅 full 令牌可写（后端中间件拦 observer/readonly）。
@@ -372,6 +373,8 @@ export const api = {
   deepenLeadStats: () => req("GET", "/api/deepen-leads/stats"),
   deepenLeads: (opts = {}) =>
     req("GET", `/api/deepen-leads${qs(opts)}`),
+  requeueDeepenLead: (eventId, directive) =>
+    req("POST", `/api/deepen-leads/${eventId}/requeue`, directive ? { directive } : {}),
   runtimeLogs: (level, agent, q, opts = {}) =>
     req("GET", `/api/runtime-logs${qs({ level, agent, q, ...opts })}`),
   proxyList: () => req("GET", "/api/proxy"),
