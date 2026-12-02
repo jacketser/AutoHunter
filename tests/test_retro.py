@@ -116,3 +116,22 @@ class AvoidAssessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GlobalRetroTests(unittest.TestCase):
+    """跨任务复盘：只沉淀跨任务重复 + 可行动的类别。"""
+
+    def test_prefilter_reason_classified(self):
+        # 派发前评分跳过不是 worker 失败，不能注入提示词
+        self.assertEqual(
+            retro.classify_failure("评分 -5 <= -5，命中低成功率特征：[LOW] +1 edu_industry"),
+            "prefilter",
+        )
+        self.assertEqual(retro.classify_failure("敏感域名（政府/军政），自动跳过"), "prefilter")
+
+    def test_actionable_categories(self):
+        # 环境类/运维类不注入 worker
+        self.assertIn("deepen", retro._ACTIONABLE_CATEGORIES)
+        self.assertIn("waf", retro._ACTIONABLE_CATEGORIES)
+        for bad in ("llm", "network", "other", "prefilter"):
+            self.assertNotIn(bad, retro._ACTIONABLE_CATEGORIES)

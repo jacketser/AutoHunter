@@ -20,6 +20,7 @@ const KEEP_ALIVE_VIEWS = [
   "RuntimeLogsView",
   "DeepenLeadsView",
   "AccountsView",
+  "GlobalRetroView",
 ];
 
 const theme = ref("light");
@@ -177,6 +178,10 @@ onUnmounted(() => {
       <router-link to="/" class="navbtn" :class="{ active: route.path === '/' }">
         <span class="nav-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="11" width="18" height="4" rx="1"/><rect x="3" y="18" width="18" height="3" rx="1"/></svg></span>
         <span>任务</span>
+      </router-link>
+      <router-link v-if="authRoleRef === 'full'" to="/retro" class="navbtn" :class="{ active: route.path === '/retro' }">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-5 4 4 6-7"/><path d="M3 21h18"/><circle cx="8" cy="12" r="1.6"/></svg></span>
+        <span>复盘</span>
       </router-link>
       <router-link v-if="authRoleRef === 'full'" to="/accounts" class="navbtn" :class="{ active: route.path === '/accounts' }">
         <span class="nav-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg></span>

@@ -290,6 +290,9 @@ export const api = {
   board: (id, opts = {}) => req("GET", `/api/tasks/${id}/board${qs(opts)}`),
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
   hardTargetsRequeue: (payload) => req("POST", "/api/tasks/hard-targets/requeue", payload),
+  globalRetro: (days = 7) => req("GET", `/api/retro/global?days=${days}`),
+  globalRetroPersist: (days = 7, opts = {}) =>
+    req("POST", `/api/retro/global?days=${days}&apply=true${opts.minTasks ? `&min_tasks=${opts.minTasks}` : ""}`),
   taskRetro: (id) => req("GET", `/api/tasks/${id}/retro`),
   taskRetroPersist: (id, apply = true) => req("POST", `/api/tasks/${id}/retro?apply=${apply ? "true" : "false"}`),
   start: (id) => req("POST", `/api/tasks/${id}/start`),

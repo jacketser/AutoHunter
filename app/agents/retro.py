@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Finding, Intel, Target, TaskEvent, to_cst_iso
+from app.db.models import Finding, Intel, Target, Task, TaskEvent, to_cst_iso
 
 # 死因聚类阈值：同一类死因在任务内出现这么多次，才值得沉淀成负面模式
 _CLUSTER_MIN_COUNT = int(__import__("os").environ.get("RETRO_AVOID_MIN_COUNT", "3"))
@@ -47,8 +47,16 @@ def normalize_reason(text: str) -> str:
 
 
 def classify_failure(reason: str) -> str:
-    """粗分失败类别，便于前端分类展示与后续筛选。"""
-    r = (reason or "").lower()
+    """粗分失败类别，便于前端分类展示与后续筛选。
+
+    注意 prefilter 这一类：它是**派发前**的评分/跳过决定（如「评分 -5 <= -5，
+    命中低成功率特征」），不是 worker 在目标上失败。这类对 worker 没有指导意义，
+    页面上展示给运营看，不注入提示词。
+    """
+    raw = reason or ""
+    if "评分" in raw or "低成功率" in raw or "自动跳过" in raw or "skip" in raw.lower():
+        return "prefilter"
+    r = raw.lower()
     if any(k in r for k in ("llm", "端点", "api key", "冷却", "额度", "模型")):
         return "llm"
     if any(k in r for k in ("超时", "timeout", "网络", "不可达", "连不上", "解析失败")):
@@ -248,3 +256,139 @@ def render_avoid_block(entries: list[Any]) -> str:
         "换入口/换认证路径/换攻击面，或直接 finish 写清卡点。"
     )
     return "\n".join(lines) + "\n\n"
+
+
+# ===================== 跨任务（全局）复盘 =====================
+
+async def build_global_retro(
+    session: AsyncSession,
+    *,
+    days: int = 7,
+    max_patterns: int = 20,
+) -> dict[str, Any]:
+    """跨任务聚合失败模式：找出「多个任务都撞上」的共性死因。
+
+    单个任务的复盘只能指导同域目标；只有跨任务重复出现的模式才配当全局经验
+    （例如「低代码平台目标普遍被 WAF 挡」「批量注册类接口普遍打不穿」）。
+    """
+    import datetime as _dt
+
+    since = _dt.datetime.now() - _dt.timedelta(days=max(1, int(days or 7)))
+    rows = (await session.execute(
+        select(Target, Task.id, Task.name)
+        .join(Task, Task.id == Target.task_id)
+        .where(Task.updated_at >= since, Target.status.in_(["dead", "skipped"]))
+    )).all()
+
+    clusters: dict[str, dict[str, Any]] = {}
+    tasks_seen: set[str] = set()
+    for tgt, task_id, task_name in rows:
+        tasks_seen.add(task_id)
+        reason = tgt.dead_reason or tgt.last_error or ""
+        if not reason:
+            continue
+        key = normalize_reason(reason)
+        if not key:
+            continue
+        bucket = clusters.setdefault(key, {
+            "pattern": key,
+            "category": classify_failure(reason),
+            "count": 0,
+            "tasks": set(),
+            "task_names": set(),
+            "samples": [],
+        })
+        bucket["count"] += 1
+        bucket["tasks"].add(task_id)
+        if task_name:
+            bucket["task_names"].add(task_name)
+        if len(bucket["samples"]) < _MAX_SAMPLES and tgt.host:
+            bucket["samples"].append(tgt.host)
+
+    # 按「跨任务数」优先，其次总次数——跨任务才是全局经验的判据
+    ordered = sorted(
+        clusters.values(),
+        key=lambda x: (len(x["tasks"]), x["count"]),
+        reverse=True,
+    )[:max_patterns]
+
+    pattern_list = [
+        {
+            "pattern": c["pattern"],
+            "category": c["category"],
+            "count": c["count"],
+            "task_count": len(c["tasks"]),
+            "task_names": sorted(c["task_names"])[:3],
+            "samples": c["samples"],
+        }
+        for c in ordered
+    ]
+
+    by_cat: Counter = Counter()
+    for p in pattern_list:
+        by_cat[p["category"]] += p["count"]
+
+    return {
+        "days": max(1, int(days or 7)),
+        "tasks": len(tasks_seen),
+        "targets": len(rows),
+        "patterns": pattern_list,
+        "by_category": dict(by_cat),
+        "cross_task": [p for p in pattern_list if p["task_count"] >= 2],
+    }
+
+
+# 全局负面情报只收「worker 能照着改动作」的类别。
+# 环境类（llm/network）和运维类（other：数据库锁、事务回滚）注入给 worker 是噪音——
+# 它改变不了任何打法，只会让提示词变脏。那些问题属于运维，在页面上单独展示。
+_ACTIONABLE_CATEGORIES = ("waf", "deepen", "no_vuln", "budget")
+
+
+async def persist_global_avoid(
+    session: AsyncSession,
+    data: dict[str, Any],
+    *,
+    min_tasks: int = 2,
+    top: int = 5,
+    categories: tuple[str, ...] = _ACTIONABLE_CATEGORIES,
+) -> list[dict[str, Any]]:
+    """把「跨多个任务重复出现」的模式写成 match_key=global 的负面情报。
+
+    两道门槛：
+    1. 至少要跨 2 个任务（偶发死因没有普适性）；
+    2. 只收可行动类别（打法类），环境/运维类不注入 worker。
+    """
+    from app.agents import intel as intel_lib
+
+    written: list[dict[str, Any]] = []
+    for p in (data.get("patterns") or []):
+        if int(p.get("task_count") or 0) < max(2, min_tasks):
+            continue
+        if categories and p.get("category") not in categories:
+            continue
+        if len(written) >= top:
+            break
+        summary = (
+            f"{p['pattern']}（近 {data.get('days', 7)} 天跨 {p['task_count']} 个任务、"
+            f"共 {p['count']} 个目标，类别 {p['category']}）"
+        )
+        try:
+            await intel_lib.record_intel(
+                session, "avoid", "global",
+                payload={
+                    "pattern": p["pattern"],
+                    "category": p["category"],
+                    "count": p["count"],
+                    "task_count": p["task_count"],
+                    "scope": "global",
+                },
+                summary=summary,
+                source_task_id="",
+                confidence="likely",
+            )
+            written.append({"summary": summary, "category": p["category"]})
+        except Exception:
+            continue
+    if written:
+        await session.commit()
+    return written

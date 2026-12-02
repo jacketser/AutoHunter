@@ -117,7 +117,9 @@ def assess_intel(kind: str, match_key: str, payload: dict, summary: str = "", co
         pattern = _text(payload.get("pattern") or summary)
         if len(pattern) < 6:
             reasons.append("负面模式过短，无法复用")
-        if _text(payload.get("category")).lower() not in {"llm", "network", "waf", "deepen", "budget", "no_vuln", "other"}:
+        if _text(payload.get("category")).lower() not in {
+            "llm", "network", "waf", "deepen", "budget", "no_vuln", "prefilter", "other"
+        }:
             reasons.append("负面模式类别未知")
     elif _contains_low_signal(summary, str(payload)):
         reasons.append("摘要/内容包含低价值或失败结论")
