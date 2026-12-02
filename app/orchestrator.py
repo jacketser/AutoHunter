@@ -2905,7 +2905,8 @@ class TaskRunner:
                     tgt.priority_reason = f"[自动深挖#{tgt.deepen_count}] {deepen_lead[:80]}"
                     tgt.last_error = ""
                     tgt.dead_reason = ""
-                    auto_deepen_info = (tgt.host, tgt.deepen_count, deepen_lead[:120])
+                    # 事件里 message 只留 120 字，完整线索走 payload，供「未打穿线索」页回看。
+                    auto_deepen_info = (tgt.host, tgt.deepen_count, deepen_lead[:120], deepen_lead)
                 elif auto_converged:
                     tgt.status = "dead"
                     tgt.assigned_worker = ""
@@ -2978,10 +2979,11 @@ class TaskRunner:
                 revived_origin_fid = await self._revive_deepen_origin(session, tgt)
             await session.commit()
             if auto_deepen_info:
-                host, dc, lead = auto_deepen_info
+                host, dc, lead, lead_full = auto_deepen_info
                 await self._log(session, "worker", "auto_deepen",
                                 f"目标 {host} 突破入口未打穿，自动定向深挖#{dc}：{lead}",
-                                level="info", target_id=target_id, verdict="deepen", findings=0)
+                                level="info", target_id=target_id, verdict="deepen", findings=0,
+                                host=host, deepen_count=dc, deepen_lead=lead_full[:4000])
             elif quota_llm_error:
                 await self._log(session, "orchestrator", "quota_stop",
                                 f"LLM/API 额度不足，任务已自动停止: {error_text[:120]}",

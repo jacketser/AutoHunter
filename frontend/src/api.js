@@ -368,6 +368,9 @@ export const api = {
   assetBatchTop: (ids, is_top) => req("PATCH", `/api/assets/batch/top`, { ids, is_top }),
   // 全局运行异常日志
   runtimeLogStats: () => req("GET", "/api/runtime-logs/stats"),
+  deepenLeadStats: () => req("GET", "/api/deepen-leads/stats"),
+  deepenLeads: (opts = {}) =>
+    req("GET", `/api/deepen-leads${qs(opts)}`),
   runtimeLogs: (level, agent, q, opts = {}) =>
     req("GET", `/api/runtime-logs${qs({ level, agent, q, ...opts })}`),
   proxyList: () => req("GET", "/api/proxy"),
