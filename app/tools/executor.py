@@ -1127,6 +1127,9 @@ class ToolExecutor:
         json_body: Optional[Any] = None,
         headers: Optional[dict[str, str]] = None,
         follow_redirects: bool = True,
+        account_name: str = "",
+        contact: str = "",
+        usage: str = "",
     ) -> dict[str, Any]:
         """注册一个测试账号，并把拿到的会话直接登记成命名身份。
 
@@ -1140,6 +1143,32 @@ class ToolExecutor:
         target = str(url or "").strip()
         if not target:
             return {"ok": False, "error": "url 不能为空：填注册接口的完整地址"}
+
+        # 注册前先查台账：同站点已有可用账号就复用，别重复注册（目标方最容易告警的行为）
+        from app import accounts_ledger
+        from app.urlnorm import safe_urlparse
+
+        try:
+            host = (safe_urlparse(target).hostname or "").lower()
+        except Exception:
+            host = ""
+        existing = accounts_ledger.find_active(host) if host else None
+        if existing:
+            return {
+                "ok": False,
+                "reused": True,
+                "existing_account": existing.get("account_name") or "",
+                "identity": existing.get("identity_slot") or "",
+                "account_id": existing.get("id") or "",
+                "error": (
+                    f"该站点（{host}）已登记过测试账号 {existing.get('account_name') or ''}，"
+                    "请直接复用，不要重复注册"
+                ),
+                "guidance": (
+                    "用 identity_set 把台账里那个账号的 cookie/token 登记成身份再对比；"
+                    "确实需要新账号时，先说明理由（如账号已被封）再注册。"
+                ),
+            }
 
         # 保存现场：当前身份状态、jar、活动身份、全局 cookie hub
         self._identity_save_current()
@@ -1185,6 +1214,36 @@ class ToolExecutor:
             }
 
         reg = self.identity_set(label, cookies=cookies, headers=sess_headers, activate=False)
+
+        # 落台账：凭证明文存（报告要附给审核复现），但只进台账、不进事件流
+        cookie_text = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        token_text = str(sess_headers.get("Authorization") or "")
+        pwd = ""
+        uname = ""
+        if isinstance(data, str) and data:
+            try:
+                pairs = dict(parse_qsl(data, keep_blank_values=True))
+                pwd = str(pairs.get("password") or pairs.get("passwd") or pairs.get("pwd") or "")
+                uname = str(pairs.get("username") or pairs.get("user") or pairs.get("account") or "")
+            except Exception:
+                pass
+        if isinstance(json_body, dict):
+            pwd = pwd or str(json_body.get("password") or json_body.get("pwd") or "")
+            uname = uname or str(json_body.get("username") or json_body.get("user") or "")
+        account_name = (account_name or uname or f"SRC_TEST_{label}")[:120]
+        entry = accounts_ledger.record(
+            task_id=getattr(self, "task_id", "") or "",
+            host=host,
+            register_url=target,
+            account_name=account_name,
+            contact=str(contact or "")[:200],
+            password=pwd,
+            token=token_text,
+            cookie=cookie_text,
+            identity_slot=label,
+            usage=str(usage or "")[:300],
+        )
+
         return {
             "ok": bool(reg.get("ok")),
             "identity": label,
@@ -1193,6 +1252,7 @@ class ToolExecutor:
             "headers": sorted(sess_headers.keys()),
             "body_head": str(resp.get("body") or "")[:200],
             "identities": sorted(self._identities.keys()),
+            "account_id": (entry or {}).get("id", ""),
             "guidance": (
                 f"测试账号已注册并登记为身份 {label}。现在可以用 "
                 f"compare_as(url, [\"a\",\"{label}\"]) 对比同一接口，"

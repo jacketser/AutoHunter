@@ -34,7 +34,7 @@ from app.agent_runtime import (
     REVIEW_MAX_CONCURRENCY,
     WORKER_MAX_CONCURRENCY,
 )
-from app.api import backup, deepen_leads, findings, intel, proxy, runtime_logs, settings, stream, tasks, update, usage, vulns
+from app.api import accounts, backup, deepen_leads, findings, intel, proxy, runtime_logs, settings, stream, tasks, update, usage, vulns
 from app.api import assets as assets_api
 from app.backup import run_periodic_backup
 from app.db.session import init_db, run_periodic_wal_checkpoint
@@ -218,6 +218,7 @@ app.include_router(stream.router)
 app.include_router(intel.router)
 app.include_router(runtime_logs.router)
 app.include_router(deepen_leads.router)
+app.include_router(accounts.router)
 app.include_router(vulns.router)
 app.include_router(assets_api.router)
 app.include_router(update.router)

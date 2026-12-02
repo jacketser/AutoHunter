@@ -370,6 +370,10 @@ export const api = {
   assetBatchTop: (ids, is_top) => req("PATCH", `/api/assets/batch/top`, { ids, is_top }),
   // 全局运行异常日志
   runtimeLogStats: () => req("GET", "/api/runtime-logs/stats"),
+  accounts: (opts = {}) => req("GET", `/api/accounts${qs(opts)}`),
+  accountStats: () => req("GET", "/api/accounts/stats"),
+  updateAccount: (id, data) => req("PATCH", `/api/accounts/${id}`, data),
+  exportAccounts: (opts = {}) => req("GET", `/api/accounts/export${qs(opts)}`),
   deepenLeadStats: () => req("GET", "/api/deepen-leads/stats"),
   deepenLeads: (opts = {}) =>
     req("GET", `/api/deepen-leads${qs(opts)}`),

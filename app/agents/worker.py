@@ -1046,6 +1046,9 @@ class Worker:
                 json_body=args.get("json_body"),
                 headers=args.get("headers") or None,
                 follow_redirects=args.get("follow_redirects", True) is not False,
+                account_name=args.get("account_name", ""),
+                contact=args.get("contact", ""),
+                usage=args.get("usage", ""),
             )
             if result.get("ok"):
                 self._emit("account_registered", round=rnd,

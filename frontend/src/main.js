@@ -10,6 +10,7 @@ import IntelView from "./views/IntelView.vue";
 import VulnsView from "./views/VulnsView.vue";
 import RuntimeLogsView from "./views/RuntimeLogsView.vue";
 import DeepenLeadsView from "./views/DeepenLeadsView.vue";
+import AccountsView from "./views/AccountsView.vue";
 import { authReadyRef, authRoleRef, loadAuthRole } from "./api.js";
 import "./style.css";
 
@@ -23,6 +24,7 @@ const router = createRouter({
     { path: "/vulns", component: VulnsView },
     { path: "/runtime-logs", component: RuntimeLogsView },
     { path: "/deepen-leads", component: DeepenLeadsView },
+    { path: "/accounts", component: AccountsView },
     { path: "/settings", component: SettingsView },
     { path: "/task/:id", component: BoardView, props: true },
   ],
@@ -30,7 +32,7 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (!authReadyRef.value) await loadAuthRole();
-  if (authRoleRef.value === "observer" && ["/create", "/settings", "/intel", "/vulns", "/runtime-logs", "/deepen-leads"].includes(to.path)) {
+  if (authRoleRef.value === "observer" && ["/create", "/settings", "/intel", "/vulns", "/runtime-logs", "/deepen-leads", "/accounts"].includes(to.path)) {
     return "/";
   }
   return true;

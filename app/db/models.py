@@ -254,6 +254,35 @@ class TaskEvent(Base):
     ts: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
 
+class AccountRegistration(Base):
+    """注册过的测试账号台账（哨兵管理）。
+
+    用途：不给目标留不可追溯的痕迹——每个注册账号记下站点、账号、时间、用途、状态，
+    报告要能给审核附上账号/密码/token 供复现，所以凭证按用户要求明文落库；
+    接口层按令牌角色控制可见性（full 才能看到明文，readonly/observer 只看掩码）。
+    """
+    __tablename__ = "account_registrations"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    task_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    target_id: Mapped[str] = mapped_column(String(32), default="")
+    host: Mapped[str] = mapped_column(String(255), default="", index=True)
+    register_url: Mapped[str] = mapped_column(String(600), default="")
+    account_name: Mapped[str] = mapped_column(String(120), default="", index=True)
+    contact: Mapped[str] = mapped_column(String(200), default="")   # 邮箱/手机来源
+    password: Mapped[str] = mapped_column(Text, default="")         # 明文：报告复现需要
+    token: Mapped[str] = mapped_column(Text, default="")            # 明文：token/Authorization
+    cookie: Mapped[str] = mapped_column(Text, default="")           # 明文：会话 cookie
+    identity_slot: Mapped[str] = mapped_column(String(32), default="")
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active/deleted/abandoned
+    usage: Mapped[str] = mapped_column(String(300), default="")
+    note: Mapped[str] = mapped_column(String(500), default="")
+    has_credential: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class UsageDaily(Base):
     """按天累计的 LLM token 用量（task × 日期）。
 
