@@ -24,6 +24,16 @@ def _conn() -> sqlite3.Connection:
     return conn
 
 
+def _write(fn) -> None:
+    """裸连接的写操作：BEGIN IMMEDIATE + 遇锁重试（见 db.session.locked_write 说明）。
+
+    台账写入来自 worker 线程，和主循环/用量落库并发，读后写会撞锁即失败。
+    """
+    from app.db.session import locked_write
+
+    return locked_write(lambda conn: fn(conn), db_path=str(DB_PATH))
+
+
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -75,7 +85,7 @@ def record(
     privilege = privilege if privilege in ("user", "admin", "superadmin", "unknown") else "unknown"
     source = source if source in ("registered", "leaked", "provided", "manual") else "manual"
     try:
-        with _conn() as conn:
+        def _do(conn):
             conn.execute(
                 "insert into account_registrations ("
                 "id, task_id, target_id, host, register_url, account_name, contact,"
@@ -91,11 +101,12 @@ def record(
                     1 if has_cred else 0, now, now,
                 ),
             )
-            conn.commit()
             row = conn.execute(
                 "select * from account_registrations where id=?", (entry_id,)
             ).fetchone()
             return _row_to_dict(row)
+
+        return _write(_do)
     except sqlite3.Error:
         return None
 
@@ -105,13 +116,14 @@ def mark_deleted(entry_id: str, note: str = "", status: str = "deleted") -> bool
     status = status if status in ("deleted", "abandoned", "active") else "deleted"
     now = _now()
     try:
-        with _conn() as conn:
+        def _do(conn):
             cur = conn.execute(
                 "update account_registrations set status=?, note=coalesce(nullif(?,''), note),"
                 " deleted_at=?, updated_at=? where id=?",
                 (status, (note or "")[:500], now if status != "active" else None, now, entry_id),
             )
-            conn.commit()
             return cur.rowcount > 0
+
+        return bool(_write(_do))
     except sqlite3.Error:
         return False

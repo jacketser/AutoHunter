@@ -139,13 +139,15 @@ def _flush_daily(task_id: str) -> None:
         if not pending:
             return
         _DAILY_PENDING[task_id] = {}
-    conn = None
     try:
-        from app.db.session import DB_PATH  # noqa: WPS433  延迟导入，避免循环依赖
-        conn = sqlite3.connect(str(DB_PATH), timeout=10)
-        cur = conn.cursor()
-        for day, delta in pending.items():
-            cur.execute(
+        # 裸连接必须用 BEGIN IMMEDIATE + 重试：实测「读后写」在裸连接上会立刻
+        # 返回 database is locked，busy_timeout 设多大都没用（0.00s 返回）。
+        from app.db.session import locked_write  # noqa: WPS433  延迟导入，避免循环依赖
+
+        def _write(cur_conn):
+            cur = cur_conn.cursor()
+            for day, delta in pending.items():
+                cur.execute(
                 """
                 INSERT INTO usage_daily
                     (task_id, day, prompt_tokens, completion_tokens, total_tokens,
@@ -160,11 +162,12 @@ def _flush_daily(task_id: str) -> None:
                     requests = requests + excluded.requests,
                     updated_at = excluded.updated_at
                 """,
-                (task_id, day, delta["prompt_tokens"], delta["completion_tokens"],
-                 delta["total_tokens"], delta["cache_hit_tokens"], delta["cache_miss_tokens"],
-                 delta["requests"], _now_text()),
-            )
-        conn.commit()
+                    (task_id, day, delta["prompt_tokens"], delta["completion_tokens"],
+                     delta["total_tokens"], delta["cache_hit_tokens"], delta["cache_miss_tokens"],
+                     delta["requests"], _now_text()),
+                )
+
+        locked_write(_write)
     except Exception:
         # 表还没建好/被锁：把增量还回去，下次再试，绝不丢账
         with _LOCK:
@@ -173,12 +176,6 @@ def _flush_daily(task_id: str) -> None:
                 tgt = back.setdefault(day, {k: 0 for k in delta})
                 for k, v in delta.items():
                     tgt[k] = tgt.get(k, 0) + v
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
 def _now_text() -> str:
@@ -199,8 +196,9 @@ def _write_runtime_stats(task_id: str, patch: dict[str, Any]) -> None:
         return
     with _WRITE_LOCK:
         try:
-            con = sqlite3.connect(DB_PATH, timeout=5)
-            try:
+            from app.db.session import locked_write
+
+            def _do(con):
                 cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)")}
                 if "runtime_stats" not in cols:
                     return
@@ -220,8 +218,8 @@ def _write_runtime_stats(task_id: str, patch: dict[str, Any]) -> None:
                     "UPDATE tasks SET runtime_stats = ? WHERE id = ?",
                     (json.dumps(current, ensure_ascii=False), task_id),
                 )
-                con.commit()
-            finally:
-                con.close()
+
+            # 这是典型的「先读后写」，必须 BEGIN IMMEDIATE，否则撞锁立刻失败（实测 0.00s）
+            locked_write(_do, db_path=DB_PATH, attempts=3)
         except Exception:
             return

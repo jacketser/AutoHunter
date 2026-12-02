@@ -741,6 +741,14 @@ class TaskRunner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    from app.db.session import is_lock_error
+
+                    # SQLite 锁竞争是瞬时问题，不该触发「主循环异常」告警并写事件流：
+                    # 让出几十毫秒再跑下一轮即可（读后写的锁升级 SQLite 不等待）。
+                    if is_lock_error(exc):
+                        logger.info("TaskRunner[%s] tick 遇到数据库锁竞争，稍后重试", self.task_id)
+                        await asyncio.sleep(0.3)
+                        continue
                     tb = traceback.format_exc()
                     # 完整 traceback 只进后端日志（服务端可查），不写事件流，避免把 SQL
                     # 参数里的 leaked_creds 明文暴露到前端看板。
@@ -2660,6 +2668,20 @@ class TaskRunner:
             )
 
     async def _persist_worker_result(self, task_id: str, target_id: str, result: dict) -> None:
+        """worker 结果落库。
+
+        整段放在 db_retry 里：这条路上有「查 target → 改状态 → 写事件」，
+        属于典型的读后写事务；并发落库时 SQLite 会因锁升级立刻返回 BUSY，
+        不重试就会把「一次锁竞争」放大成「目标被判 error」。
+        """
+        from app.db.session import db_retry
+
+        await db_retry(
+            lambda: self._persist_worker_result_once(task_id, target_id, result),
+            attempts=4,
+        )
+
+    async def _persist_worker_result_once(self, task_id: str, target_id: str, result: dict) -> None:
         async with SessionLocal() as session:
             tgt = await session.get(Target, target_id)
             if not tgt:

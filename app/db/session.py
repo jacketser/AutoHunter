@@ -32,8 +32,14 @@ SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=
 # aiosqlite 连接池里后续每条新连接都需要重新设，否则 busy_timeout 默认为 0、
 # 一遇写锁立刻 SQLITE_BUSY）。24x7 下 orchestrator 写事件 + N 个 heartbeat +
 # API 读 + worker 落库高并发，这几项是缓解锁竞争性价比最高的优化。
+_BUSY_TIMEOUT_MS = max(1000, int(os.environ.get("AUTOHUNTER_SQLITE_BUSY_TIMEOUT_MS", "15000")))
+
 _CONNECT_PRAGMAS = (
-    "PRAGMA busy_timeout=5000;",          # 写锁最多等 5s 再报错，吸收瞬时竞争
+    # 写锁最多等这么多秒再报错，吸收瞬时竞争。
+    # 注意：busy_timeout 只对「纯写竞争」有效；「先读后写」的锁升级
+    # （SHARED→RESERVED，正是 SELECT target 后 UPDATE 的常见形态）SQLite 会立刻
+    # 返回 BUSY 而不等待，见 app/db/session.py 里 db_retry 的说明。
+    f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS};",
     "PRAGMA synchronous=NORMAL;",         # WAL 下安全，显著降低写延迟
     "PRAGMA foreign_keys=ON;",
     "PRAGMA cache_size=-16000;",          # 约 16MB page cache；每条连接一份，不能再开 64MB
@@ -336,3 +342,91 @@ async def run_periodic_wal_checkpoint() -> None:
                 "WAL checkpoint: 已回收 log=%d checkpointed=%d busy=%d",
                 result.get("log", 0), result.get("checkpointed", 0), result.get("busy", 0),
             )
+
+
+# ===================== 锁竞争重试 =====================
+
+_LOCKED_MARKERS = ("database is locked", "database table is locked", "database schema is locked")
+
+
+def is_lock_error(exc: BaseException) -> bool:
+    """是否是 SQLite 锁竞争导致的失败（可重试）。"""
+    text = str(exc).lower()
+    return any(m in text for m in _LOCKED_MARKERS)
+
+
+async def db_retry(factory, *, attempts: int = 4, base_delay: float = 0.15):
+    """执行一个有写操作的事务单元，遇到锁竞争就整段重试。
+
+    为什么必须重试而不是加大 busy_timeout：
+    SQLite 的 busy_timeout 只在「纯写竞争」时生效。「先读后写」的事务要升级
+    SHARED→RESERVED 时，如果别人已持 RESERVED，SQLite 为避免死锁**立刻**返回
+    BUSY、根本不等待（实测 0.00s 返回，busy_timeout 设 5s 也没用）。
+    而「SELECT target → UPDATE target 落库」正是这种形态，所以必须整段重试。
+
+    factory 是个 async 可调用，每次重试都会用它创建**全新的 session**——
+    不能复用同一个 session：失败后它已处于 PendingRollback 状态。
+    """
+    import asyncio as _asyncio
+
+    last: BaseException | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return await factory()
+        except Exception as exc:  # noqa: BLE001 - 只重试锁错误，其余原样抛
+            if not is_lock_error(exc):
+                raise
+            last = exc
+            if attempt >= attempts:
+                break
+            # 指数退避 + 抖动，避免多个 worker 同步重试再次撞车
+            import random
+
+            delay = base_delay * (2 ** (attempt - 1))
+            await _asyncio.sleep(delay * (0.6 + random.random() * 0.8))
+    logger.warning("db_retry 放弃：锁竞争重试 %d 次仍失败：%s", attempts, str(last)[:200])
+    raise last  # type: ignore[misc]
+
+
+def locked_write(fn, *, db_path: str | None = None, attempts: int = 3,
+                 base_delay: float = 0.1, timeout: float = 15.0):
+    """裸 sqlite3 写入的防锁包装：BEGIN IMMEDIATE + 遇锁重试。
+
+    为什么裸连接必须单独处理：实测「BEGIN; SELECT; INSERT」这种读后写在裸连接上
+    会**立刻**返回 database is locked，busy_timeout 设 15s 也一样（0.00s 返回）。
+    改成 BEGIN IMMEDIATE 一开始就拿写锁，busy_timeout 才会生效；
+    再加一层重试兜住极端竞争。
+
+    fn(conn) 收到一个已 BEGIN IMMEDIATE 的连接，自己不要 commit/rollback。
+    """
+    import sqlite3
+    import time as _time
+
+    last: BaseException | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        conn = None
+        try:
+            conn = sqlite3.connect(str(db_path or DB_PATH), timeout=timeout, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=%d;" % _BUSY_TIMEOUT_MS)
+            conn.execute("BEGIN IMMEDIATE")
+            result = fn(conn)          # 把回调的返回值透传出去（如查询到的那行）
+            conn.execute("COMMIT")
+            return result if result is not None else True
+        except sqlite3.OperationalError as exc:
+            last = exc
+            if conn is not None:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+            if not is_lock_error(exc) or attempt >= attempts:
+                raise
+            _time.sleep(base_delay * (2 ** (attempt - 1)))
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    raise last  # type: ignore[misc]
