@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import os
+import time
 from typing import Any
 
 import httpx
@@ -123,8 +125,38 @@ async def probe_provider(base_url: str, api_key: str, model: str, protocol: str 
     return result
 
 
-async def preflight_task(task, *, timeout: float = 25.0) -> dict[str, Any]:
-    """预检任务实际会用到的那组端点。返回是否可开工 + 每个端点的结论。"""
+# 预检结果短时缓存：前端点「启动」时会先探一次用于展示，
+# 紧接着的 POST /start 没必要再探一遍（每次探测都是一次真实 LLM 调用）。
+_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CACHE_TTL = float(os.environ.get("LLM_PREFLIGHT_CACHE_SECONDS", "60"))
+
+
+def _cache_key(task) -> str:
+    return str(getattr(task, "id", "") or "")
+
+
+async def preflight_task(task, *, timeout: float = 25.0, refresh: bool = False) -> dict[str, Any]:
+    """预检任务实际会用到的那组端点。返回是否可开工 + 每个端点的结论。
+
+    refresh=False 时优先用 TTL 内的缓存结果，避免「展示 + 启动」触发两次探测。
+    """
+    key = _cache_key(task)
+    now = time.time()
+    if not refresh and key:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] < _CACHE_TTL:
+            return hit[1]
+
+    result = await _preflight_uncached(task, timeout=timeout)
+    if key:
+        _CACHE[key] = (now, result)
+        # 顺带清掉过期项，避免任务多了之后无限增长
+        for stale in [k for k, (ts, _v) in _CACHE.items() if now - ts >= _CACHE_TTL]:
+            _CACHE.pop(stale, None)
+    return result
+
+
+async def _preflight_uncached(task, *, timeout: float = 25.0) -> dict[str, Any]:
     providers = resolve_llm_providers(task)
     items: list[dict[str, Any]] = []
     for cfg in providers:

@@ -921,7 +921,36 @@ async function runPreflight() {
   }
 }
 
+// 启动前自动预检：端点明显不可用就别放行，省得 worker 白撞几千次；
+// 端点暂时异常（限流/无货/网络）只提示不拦，仍按用户操作启动。
+async function startWithPreflight() {
+  if (preflighting.value) return;
+  preflighting.value = true;
+  let probe = null;
+  try {
+    probe = await api.taskPreflight(props.id);
+  } catch {
+    probe = null; // 预检本身失败不阻塞启动，交给后端 start 的兜底判断
+  } finally {
+    preflighting.value = false;
+  }
+  if (probe) preflight.value = probe;
+  if (probe && probe.blocking) {
+    toast("端点不可用，已阻止启动：" + (probe.reason || ""), 4200);
+    return;
+  }
+  if (probe && !probe.ok) {
+    toast("端点暂时异常，仍按你的操作启动：" + (probe.reason || ""), 4200);
+  }
+  await doCtl("start");
+}
+
 async function ctl(action) {
+  if (action === "start") return startWithPreflight();
+  return doCtl(action);
+}
+
+async function doCtl(action) {
   const labels = { start: "已启动", pause: "已暂停", stop: "已停止" };
   let failed = null;
   try {
@@ -1791,7 +1820,7 @@ function parseEventTs(ts) {
         <div class="mission-actions" v-if="!readonly">
           <button @click="openEdit">编辑参数</button>
           <button @click="runPreflight" :disabled="preflighting">{{ preflighting ? "预检中…" : "端点预检" }}</button>
-          <button class="primary" @click="ctl('start')" :disabled="task.status === 'running'">启动</button>
+          <button class="primary" @click="ctl('start')" :disabled="task.status === 'running' || preflighting">{{ preflighting ? "预检中…" : "启动" }}</button>
           <button @click="ctl('pause')" :disabled="task.status !== 'running'">暂停</button>
           <button @click="ctl('stop')">停止</button>
         </div>

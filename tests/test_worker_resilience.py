@@ -197,3 +197,34 @@ class CoverageDedupeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreflightCacheTests(unittest.IsolatedAsyncioTestCase):
+    """预检结果短时缓存：前端展示 + 启动不应触发两次真实探测。"""
+
+    async def test_second_call_reuses_cache(self):
+        from unittest.mock import AsyncMock, patch
+
+        from app.llm import preflight as pf
+
+        pf._CACHE.clear()
+        task = type("T", (), {"id": "task-cache-1"})()
+        fake = {"ok": True, "blocking": False, "reason": "1/1 可用", "items": [{"ok": True}]}
+        with patch.object(pf, "_preflight_uncached", AsyncMock(return_value=fake)) as mocked:
+            first = await pf.preflight_task(task)
+            second = await pf.preflight_task(task)
+        self.assertEqual(mocked.await_count, 1)
+        self.assertEqual(first["ok"], second["ok"])
+
+    async def test_refresh_bypasses_cache(self):
+        from unittest.mock import AsyncMock, patch
+
+        from app.llm import preflight as pf
+
+        pf._CACHE.clear()
+        task = type("T", (), {"id": "task-cache-2"})()
+        fake = {"ok": False, "blocking": True, "reason": "x", "items": []}
+        with patch.object(pf, "_preflight_uncached", AsyncMock(return_value=fake)) as mocked:
+            await pf.preflight_task(task)
+            await pf.preflight_task(task, refresh=True)
+        self.assertEqual(mocked.await_count, 2)

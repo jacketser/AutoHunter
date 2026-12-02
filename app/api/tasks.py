@@ -1309,7 +1309,8 @@ async def task_llm_preflight(task_id: str, session: AsyncSession = Depends(get_s
     task = await session.get(Task, task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
-    return await preflight_task(task)
+    # 手动点按钮要的是「此刻真实状态」，不吃缓存
+    return await preflight_task(task, refresh=True)
 
 
 @router.post("/{task_id}/start", response_model=TaskResponse)
