@@ -28,8 +28,9 @@ class _TempDB:
             """create table account_registrations (
                 id text primary key, task_id text, target_id text, host text,
                 register_url text, account_name text, contact text, password text,
-                token text, cookie text, identity_slot text, status text,
-                usage text, note text, has_credential integer,
+                token text, cookie text, identity_slot text,
+                privilege text default 'unknown', source text default 'registered',
+                status text, usage text, note text, has_credential integer,
                 created_at text, updated_at text, deleted_at text)"""
         )
         conn.commit()
@@ -117,3 +118,32 @@ class MaskingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrivilegeTests(unittest.TestCase):
+    """账号在目标站的权限必须记下来：越权结论靠「谁是什么权限」说清楚。"""
+
+    def test_record_keeps_privilege_and_source(self):
+        with _TempDB():
+            entry = accounts_ledger.record(
+                host="p.example.com", account_name="admin",
+                password="p", privilege="admin", source="leaked",
+            )
+            self.assertEqual(entry["privilege"], "admin")
+            self.assertEqual(entry["source"], "leaked")
+
+    def test_invalid_privilege_falls_back_to_unknown(self):
+        with _TempDB():
+            entry = accounts_ledger.record(host="q.example.com", privilege="root")
+            self.assertEqual(entry["privilege"], "unknown")
+
+    def test_invalid_source_falls_back_to_manual(self):
+        with _TempDB():
+            entry = accounts_ledger.record(host="r.example.com", source="whatever")
+            self.assertEqual(entry["source"], "manual")
+
+    def test_default_source_is_registered(self):
+        with _TempDB():
+            entry = accounts_ledger.record(host="s.example.com")
+            self.assertEqual(entry["source"], "registered")
+            self.assertEqual(entry["privilege"], "unknown")

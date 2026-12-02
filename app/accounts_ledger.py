@@ -62,24 +62,32 @@ def record(
     identity_slot: str = "",
     usage: str = "",
     note: str = "",
+    privilege: str = "unknown",
+    source: str = "registered",
 ) -> dict[str, Any] | None:
-    """登记一个刚注册的测试账号。凭证明文存储（报告复现需要）。"""
+    """登记账号。凭证明文存储（报告复现需要）。
+
+    privilege 是账号在**目标站**上的权限级别，不是 AutoHunter 的角色。
+    """
     entry_id = uuid.uuid4().hex[:32]
     now = _now()
     has_cred = bool(password or token or cookie)
+    privilege = privilege if privilege in ("user", "admin", "superadmin", "unknown") else "unknown"
+    source = source if source in ("registered", "leaked", "provided", "manual") else "manual"
     try:
         with _conn() as conn:
             conn.execute(
                 "insert into account_registrations ("
                 "id, task_id, target_id, host, register_url, account_name, contact,"
-                "password, token, cookie, identity_slot, status, usage, note,"
-                "has_credential, created_at, updated_at) "
-                "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "password, token, cookie, identity_slot, privilege, source, status,"
+                "usage, note, has_credential, created_at, updated_at) "
+                "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry_id, task_id or "", target_id or "", (host or "").lower(),
                     register_url or "", account_name or "", contact or "",
                     password or "", token or "", cookie or "",
-                    identity_slot or "", "active", (usage or "")[:300], (note or "")[:500],
+                    identity_slot or "", privilege, source, "active",
+                    (usage or "")[:300], (note or "")[:500],
                     1 if has_cred else 0, now, now,
                 ),
             )

@@ -20,6 +20,7 @@ from app.security import resolve_role, token_from_headers
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
 _STATUSES = {"active", "deleted", "abandoned"}
+_PRIV_LABEL = {"user": "普通用户", "admin": "管理员", "superadmin": "超级管理员", "unknown": "未知"}
 
 
 def _role(request: Request) -> str:
@@ -41,6 +42,9 @@ def _to_dict(row: AccountRegistration, task: Task | None, *, full: bool) -> dict
         "account_name": row.account_name,
         "contact": row.contact,
         "identity_slot": row.identity_slot,
+        # 账号在目标站的权限（不是 AutoHunter 角色）
+        "privilege": getattr(row, "privilege", "") or "unknown",
+        "source": getattr(row, "source", "") or "registered",
         "status": row.status,
         "usage": row.usage,
         "note": row.note,
@@ -60,6 +64,7 @@ def _to_dict(row: AccountRegistration, task: Task | None, *, full: bool) -> dict
 async def list_accounts(
     request: Request,
     status: str = Query("all"),
+    privilege: str = Query("all"),
     host: str | None = Query(None),
     task_id: str | None = Query(None),
     q: str | None = Query(None),
@@ -76,6 +81,8 @@ async def list_accounts(
         if status not in _STATUSES:
             raise HTTPException(400, "status 取值必须是 active/deleted/abandoned/all")
         conds.append(AccountRegistration.status == status)
+    if privilege != "all":
+        conds.append(AccountRegistration.privilege == privilege)
     if host:
         conds.append(AccountRegistration.host.like(f"%{host.strip()}%"))
     if task_id:
@@ -125,9 +132,14 @@ async def account_stats(
     hosts = (await session.execute(
         select(func.count(func.distinct(AccountRegistration.host)))
     )).scalar() or 0
+    priv_rows = (await session.execute(
+        select(AccountRegistration.privilege, func.count()).group_by(AccountRegistration.privilege)
+    )).all()
+    by_privilege = {str(p or "unknown"): int(c or 0) for p, c in priv_rows}
     return {
         "total": sum(by_status.values()),
         "by_status": by_status,
+        "by_privilege": by_privilege,
         "hosts": int(hosts),
         "credential_visible": _role(request) == "full",
     }
@@ -197,8 +209,8 @@ async def export_accounts(
     lines = [
         "# 测试账号台账（AutoHunter 导出）",
         "",
-        "| 站点 | 账号 | 密码 | Token/Cookie | 邮箱/手机 | 注册时间 | 用途 | 状态 | 处置 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| 站点 | 账号 | 权限 | 密码 | Token/Cookie | 邮箱/手机 | 注册时间 | 用途 | 状态 | 处置 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for it in items:
         cred = " / ".join(x for x in (
@@ -206,9 +218,10 @@ async def export_accounts(
             f"cookie: {it['cookie'][:60]}" if it.get("cookie") else "",
         ) if x)
         lines.append(
-            "| {host} | {acc} | {pwd} | {cred} | {contact} | {ts} | {usage} | {status} | {note} |".format(
+            "| {host} | {acc} | {priv} | {pwd} | {cred} | {contact} | {ts} | {usage} | {status} | {note} |".format(
                 host=it["host"] or "-",
                 acc=it["account_name"] or "-",
+                priv=_PRIV_LABEL.get(it.get("privilege") or "unknown", "未知"),
                 pwd=(it["password"] or "-") if include_secrets and full else ("（已登记）" if it["has_credential"] else "-"),
                 cred=(cred or "-") if include_secrets and full else "-",
                 contact=it["contact"] or "-",

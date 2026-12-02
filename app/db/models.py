@@ -274,6 +274,12 @@ class AccountRegistration(Base):
     token: Mapped[str] = mapped_column(Text, default="")            # 明文：token/Authorization
     cookie: Mapped[str] = mapped_column(Text, default="")           # 明文：会话 cookie
     identity_slot: Mapped[str] = mapped_column(String(32), default="")
+    # 账号在**目标站**上的权限级别（不是 AutoHunter 自己的角色）：
+    # user=普通用户 / admin=管理员 / superadmin=超级管理员 / unknown=未确认
+    # 越权测试必须知道 A、B 各自什么权限，否则「谁越权到谁」说不清。
+    privilege: Mapped[str] = mapped_column(String(20), default="unknown", index=True)
+    # 账号来源：registered=自己注册 / leaked=泄露凭证 / provided=用户提供 / manual=手工登记
+    source: Mapped[str] = mapped_column(String(20), default="registered", index=True)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active/deleted/abandoned
     usage: Mapped[str] = mapped_column(String(300), default="")
     note: Mapped[str] = mapped_column(String(500), default="")

@@ -22,6 +22,24 @@ let searchTimer = null;
 const fmtTime = fmtLocalTime;
 const canSeeSecrets = computed(() => !!stats.value.credential_visible);
 
+const privilegeTabs = [
+  { key: "all", label: "全部权限" },
+  { key: "user", label: "普通用户" },
+  { key: "admin", label: "管理员" },
+  { key: "superadmin", label: "超级管理员" },
+  { key: "unknown", label: "未知" },
+];
+
+const privilege = ref("all");
+
+function privilegeLabel(p) {
+  return { user: "普通用户", admin: "管理员", superadmin: "超级管理员" }[p] || "未知";
+}
+
+function privilegeTone(p) {
+  return { user: "likely", admin: "warn", superadmin: "danger" }[p] || "";
+}
+
 const statusTabs = [
   { key: "all", label: "全部" },
   { key: "active", label: "在用" },
@@ -47,6 +65,7 @@ async function loadList() {
   try {
     const res = await api.accounts({
       status: status.value,
+      privilege: privilege.value,
       q: searchText.value || undefined,
       limit: pageSize,
       offset: page.value * pageSize,
@@ -121,7 +140,7 @@ function toast(msg, ms = 2600) {
   setTimeout(() => el.remove(), ms);
 }
 
-watch(status, reload);
+watch([status, privilege], reload);
 watch(searchDraft, (v) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
@@ -157,18 +176,18 @@ onActivated(() => { if (rows.value.length) reload(); });
       </div>
       <div class="dash-card info">
         <span class="dash-icon">◉</span>
-        <b class="dash-v">{{ stats.by_status?.active || 0 }}</b>
-        <span class="dash-k">在用</span>
+        <b class="dash-v">{{ stats.by_privilege?.user || 0 }}</b>
+        <span class="dash-k">普通用户账号</span>
       </div>
       <div class="dash-card warn">
-        <span class="dash-icon">⚠</span>
-        <b class="dash-v">{{ stats.by_status?.abandoned || 0 }}</b>
-        <span class="dash-k">残留未处置</span>
+        <span class="dash-icon">★</span>
+        <b class="dash-v">{{ stats.by_privilege?.admin || 0 }}</b>
+        <span class="dash-k">管理员账号</span>
       </div>
-      <div class="dash-card ok">
-        <span class="dash-icon">✓</span>
-        <b class="dash-v">{{ stats.by_status?.deleted || 0 }}</b>
-        <span class="dash-k">已注销</span>
+      <div class="dash-card danger">
+        <span class="dash-icon">◆</span>
+        <b class="dash-v">{{ (stats.by_privilege?.superadmin || 0) }}</b>
+        <span class="dash-k">超管账号</span>
       </div>
     </div>
 
@@ -179,6 +198,9 @@ onActivated(() => { if (rows.value.length) reload(); });
           {{ t.label }}
         </button>
       </div>
+      <select v-model="privilege" class="priv-select">
+        <option v-for="t in privilegeTabs" :key="t.key" :value="t.key">{{ t.label }}</option>
+      </select>
       <div class="search-box">
         <span>⌕</span>
         <input v-model="searchDraft" placeholder="搜索 站点 / 账号 / 邮箱 / 用途" />
@@ -206,7 +228,10 @@ onActivated(() => { if (rows.value.length) reload(); });
           {{ statusLabel(row.status) }}
         </span>
         <div class="ir-main">
-          <b class="ir-primary">{{ row.host || "-" }} · {{ row.account_name || "(未记账号名)" }}</b>
+          <b class="ir-primary">
+            {{ row.host || "-" }} · {{ row.account_name || "(未记账号名)" }}
+            <span class="priv-badge" :class="privilegeTone(row.privilege)">{{ privilegeLabel(row.privilege) }}</span>
+          </b>
           <span class="ir-key">
             注册 {{ fmtTime(row.created_at) }}
             <template v-if="row.contact"> · 邮箱/手机来源：{{ row.contact }}</template>
@@ -248,8 +273,17 @@ onActivated(() => { if (rows.value.length) reload(); });
 </template>
 
 <style scoped>
+.priv-select { min-width: 120px; }
+.priv-badge {
+  display: inline-block; margin-left: 8px; padding: 1px 7px;
+  border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600;
+  background: var(--nav); color: var(--muted);
+}
+.priv-badge.likely { color: var(--muted); background: var(--nav); }
+.priv-badge.warn { color: var(--warn); background: var(--warn-bg); }
+.priv-badge.danger { color: var(--danger); background: var(--danger-bg); }
 .ac-row { grid-template-columns: 92px 1fr auto; align-items: start; }
-.ac-cred { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.ac-cred { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 2px; }
 .ac-cred-text {
   font-family: var(--mono, ui-monospace, monospace);
   font-size: var(--fs-xs); color: var(--ink);

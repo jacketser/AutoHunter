@@ -99,6 +99,9 @@ _MIGRATIONS = [
     ("tasks", "runtime_stats", "JSON DEFAULT '{}'"),
     ("system_settings", "proxy", "JSON DEFAULT '{}'"),
     ("tasks", "auto_killsweep", "BOOLEAN DEFAULT 1 NOT NULL"),
+    # 测试账号台账：账号在目标站的权限 + 来源（老库补列，create_all 不会加）
+    ("account_registrations", "privilege", "VARCHAR(20) DEFAULT 'unknown' NOT NULL"),
+    ("account_registrations", "source", "VARCHAR(20) DEFAULT 'registered' NOT NULL"),
 ]
 
 # 唯一索引：目标库(host)/漏洞库(dedup_key)的 DB 级查重兜底。

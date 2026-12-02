@@ -1130,8 +1130,13 @@ class ToolExecutor:
         account_name: str = "",
         contact: str = "",
         usage: str = "",
+        privilege: str = "user",
     ) -> dict[str, Any]:
         """注册一个测试账号，并把拿到的会话直接登记成命名身份。
+
+        privilege：这个账号在目标站上的权限（user/admin/superadmin），
+        注册出来的账号通常是 user；越权测试要靠 A、B 的权限差异说话。
+        
 
         关键点是「隔离」：注册必须用一个干净的会话槽位，不能把主账号的 cookie 带过去，
         否则新账号会顶着旧登录态、拿回来的会话也不可信。注册成功后自动 identity_set，
@@ -1242,6 +1247,8 @@ class ToolExecutor:
             cookie=cookie_text,
             identity_slot=label,
             usage=str(usage or "")[:300],
+            privilege=str(privilege or "user").strip().lower() or "user",
+            source="registered",
         )
 
         return {
@@ -1257,6 +1264,67 @@ class ToolExecutor:
                 f"测试账号已注册并登记为身份 {label}。现在可以用 "
                 f"compare_as(url, [\"a\",\"{label}\"]) 对比同一接口，"
                 "用主账号读新账号的对象来验证越权；新账号名里带 SRC_TEST_ 便于识别和清理。"
+            ),
+        }
+
+    def record_account(
+        self,
+        host: str = "",
+        account_name: str = "",
+        username: str = "",
+        password: str = "",
+        token: str = "",
+        cookie: str = "",
+        privilege: str = "unknown",
+        source: str = "leaked",
+        contact: str = "",
+        identity_slot: str = "",
+        usage: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """把「不是自己注册」的账号也记进台账（泄露凭证、用户提供、手工登记）。
+
+        越权测试真正要看的是「手上这几个账号各自什么权限」：一个来自泄露库的
+        管理员账号和一个自己注册的普通账号，对比出来的才是垂直越权。
+        """
+        from app import accounts_ledger
+        from app.urlnorm import safe_urlparse
+
+        host = (host or "").strip().lower()
+        if not host:
+            try:
+                host = (safe_urlparse(self.target).hostname or "").lower()
+            except Exception:
+                host = ""
+        if not host:
+            return {"ok": False, "error": "缺少站点：传 host 或确保当前目标可解析"}
+
+        entry = accounts_ledger.record(
+            task_id=getattr(self, "task_id", "") or "",
+            host=host,
+            account_name=(account_name or username or "")[:120],
+            contact=str(contact or "")[:200],
+            password=str(password or ""),
+            token=str(token or ""),
+            cookie=str(cookie or ""),
+            identity_slot=str(identity_slot or "")[:32],
+            privilege=str(privilege or "unknown").strip().lower(),
+            source=str(source or "leaked").strip().lower(),
+            usage=str(usage or "")[:300],
+            note=str(note or "")[:500],
+        )
+        if entry is None:
+            return {"ok": False, "error": "写入台账失败（数据库不可写？）"}
+        return {
+            "ok": True,
+            "account_id": entry.get("id", ""),
+            "host": host,
+            "account_name": entry.get("account_name", ""),
+            "privilege": entry.get("privilege", ""),
+            "source": entry.get("source", ""),
+            "guidance": (
+                "已记入测试账号台账。如果这个账号还没登记成身份，"
+                "用 identity_set 把它的 cookie/token 挂成 a/b，再 compare_as 做权限对比。"
             ),
         }
 

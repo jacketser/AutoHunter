@@ -1049,11 +1049,35 @@ class Worker:
                 account_name=args.get("account_name", ""),
                 contact=args.get("contact", ""),
                 usage=args.get("usage", ""),
+                privilege=args.get("privilege", "user"),
             )
             if result.get("ok"):
                 self._emit("account_registered", round=rnd,
                            identity=result.get("identity", ""),
                            message=f"注册测试账号并登记为身份 {result.get('identity', '')}")
+            return result
+
+        if name == "record_account":
+            self._mark_tool_used(name, rnd)
+            result = self.executor.record_account(
+                host=args.get("host", ""),
+                account_name=args.get("account_name", ""),
+                username=args.get("username", ""),
+                password=args.get("password", ""),
+                token=args.get("token", ""),
+                cookie=args.get("cookie", ""),
+                privilege=args.get("privilege", "unknown"),
+                source=args.get("source", "leaked"),
+                contact=args.get("contact", ""),
+                identity_slot=args.get("identity_slot", ""),
+                usage=args.get("usage", ""),
+                note=args.get("note", ""),
+            )
+            if result.get("ok"):
+                self._emit("account_recorded", round=rnd,
+                           host=result.get("host", ""),
+                           privilege=result.get("privilege", ""),
+                           message=f"登记账号 {result.get('account_name') or ''}（{result.get('privilege')}）")
             return result
 
         if name == "identity_set":
