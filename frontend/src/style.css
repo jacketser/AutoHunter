@@ -1753,6 +1753,17 @@ main {
 .provider-fields .wide {
   grid-column: 1 / -1;
 }
+
+/* 供应商预设：整行下拉 + 下方一行灰色说明。 */
+.provider-fields .preset-row {
+  display: grid;
+  gap: 4px;
+}
+.provider-fields .preset-note {
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: .66;
+}
 .model-picker-wrap {
   display: grid;
   gap: 4px;

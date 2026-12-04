@@ -5,6 +5,7 @@ import { api } from "../api.js";
 import { useAuthBindings } from "../composables/useAuthBindings.js";
 import LlmModelPicker from "../components/LlmModelPicker.vue";
 import LlmPoolEditor from "../components/LlmPoolEditor.vue";
+import { findPreset, LLM_PRESETS, matchPresetId } from "../llm-presets.js";
 import QueryExamples from "../components/QueryExamples.vue";
 
 const router = useRouter();
@@ -278,6 +279,22 @@ function ensurePoolSeed() {
   }];
 }
 
+// 供应商预设：下拉值从 base_url + 协议反推，手改地址后自动回到「自定义」。
+const createPresetId = computed(() => matchPresetId(form.base_url, form.protocol));
+const createPresetNote = computed(() => findPreset(createPresetId.value)?.note || "");
+
+function applyCreatePreset(id) {
+  const preset = findPreset(id);
+  if (!preset) return;
+  form.base_url = preset.baseUrl;
+  form.protocol = preset.protocol;
+  invalidateModelKey();
+  if (preset.models.length) {
+    form.model = preset.models[0];
+    singleModels.value = preset.models.slice();
+    singleModelsError.value = "";
+  }
+}
 watch(() => form.model_mode, (mode) => {
   if (mode === "pool") ensurePoolSeed();
 });
@@ -592,6 +609,13 @@ onMounted(async () => {
           </div>
 
           <template v-if="form.model_mode === 'single'">
+            <label>供应商预设
+              <select :value="createPresetId" @change="applyCreatePreset($event.target.value)">
+                <option value="">自定义（手动填写）</option>
+                <option v-for="p in LLM_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+              </select>
+              <small v-if="createPresetNote" class="create-mini">{{ createPresetNote }}</small>
+            </label>
             <label>模型 base_url <input v-model="form.base_url" required placeholder="https://api.deepseek.com/v1" @input="invalidateModelKey" /></label>
             <label>模型 api_key <input v-model="form.api_key" :required="!form.key_ref" type="password" :placeholder="form.key_ref ? '已配置，留空复用' : 'sk-...'" /></label>
             <label>模型名

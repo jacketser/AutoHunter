@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { api } from "../api.js";
 import LlmModelPicker from "./LlmModelPicker.vue";
+import { findPreset, LLM_PRESETS, matchPresetId } from "../llm-presets.js";
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -32,6 +33,9 @@ function toast(m) {
   toastMsg.value = m;
   setTimeout(() => { toastMsg.value = ""; }, 2200);
 }
+
+/** 自动生成的端点名形如 llm-1；只有这种才允许被预设覆盖。 */
+const DEFAULT_NAME_RE = /^llm-[0-9]+$/;
 
 function normalizeProtocol(protocol) {
   return ["auto", "openai_chat", "anthropic_messages"].includes(protocol) ? protocol : "auto";
@@ -177,6 +181,39 @@ function onProtocolChange(value) {
   });
 }
 
+/** 当前端点命中的预设（找不到=自定义）。不单独存 state，直接从字段反推，
+ *  用户手改地址或协议后会自动回到「自定义」。 */
+const activePresetId = computed(() => {
+  if (!current.value) return "";
+  return matchPresetId(current.value.base_url, current.value.protocol);
+});
+
+const activePresetNote = computed(() => findPreset(activePresetId.value)?.note || "");
+
+/**
+ * 套用预设：改 base_url / 协议 / 常用模型。
+ * 换 base_url 会让已保存的 key 绑定失效（key 是跟端点走的），
+ * 所以这里和手改地址一样清掉 key_ref，但不碰用户刚敲进输入框的 api_key。
+ * 名称只在还是默认的 llm-N 时才改，不覆盖用户自己起的名字。
+ */
+function applyPreset(id) {
+  const preset = findPreset(id);
+  if (!preset || !current.value) return;
+  const patch = {
+    base_url: preset.baseUrl,
+    protocol: preset.protocol,
+    key_ref: "",
+    api_key_set: false,
+    api_key_masked: "",
+    models: preset.models.slice(),
+    modelsError: "",
+  };
+  if (preset.models.length) patch.model = preset.models[0];
+  if (DEFAULT_NAME_RE.test(String(current.value.name || ""))) patch.name = preset.label;
+  patchCurrent(patch);
+  toast("已套用 " + preset.label);
+}
+
 function patchAt(idx, patch) {
   if (idx < 0 || idx >= providers.value.length) return;
   const row = providers.value[idx];
@@ -310,7 +347,19 @@ defineExpose({ exportProviders, addProvider });
       </div>
 
       <div class="provider-fields">
+        <label class="wide preset-row">供应商预设
+          <select
+            :value="activePresetId"
+            :disabled="disabled"
+            @change="applyPreset($event.target.value)"
+          >
+            <option value="">自定义（手动填写）</option>
+            <option v-for="p in LLM_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+          </select>
+          <small v-if="activePresetNote" class="preset-note">{{ activePresetNote }}</small>
+        </label>
         <label>名称
+
           <input :value="current.name" :disabled="disabled" placeholder="primary" @input="patchCurrent({ name: $event.target.value })" />
         </label>
         <label>协议

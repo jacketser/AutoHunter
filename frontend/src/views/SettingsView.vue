@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { api } from "../api.js";
 import LlmModelPicker from "../components/LlmModelPicker.vue";
+import { findPreset, LLM_PRESETS, matchPresetId } from "../llm-presets.js";
 import ProxyPoolEditor from "../components/ProxyPoolEditor.vue";
 import { copyText, formatLlmTestCopy } from "../clipboard.js";
 import {
@@ -190,6 +191,55 @@ function newLlmProvider() {
 
 const selectedLlmProvider = ref(0);
 const selectedLlm = computed(() => form.llm_providers[selectedLlmProvider.value] || null);
+
+// ---------- 供应商预设 ----------
+// 下拉框的值从当前 base_url + 协议反推，不单独存 state：用户手改地址后
+// 会自动回到「自定义」，不会继续显示一个已经不符的预设。
+const singlePresetId = computed(() => matchPresetId(form.base_url, form.protocol));
+const singlePresetNote = computed(() => findPreset(singlePresetId.value)?.note || "");
+
+function flashPreset(label) {
+  toastMsg.value = "已套用 " + label;
+  setTimeout(() => { toastMsg.value = ""; }, 2000);
+}
+
+/** 单端点模式套用预设；换端点后旧的 key 绑定失效，和手改地址一致。 */
+function applySinglePreset(id) {
+  const preset = findPreset(id);
+  if (!preset) return;
+  form.base_url = preset.baseUrl;
+  form.protocol = preset.protocol;
+  invalidateSingleKey();
+  // 预设自带模型时直接填进候选列表，省一次「查询模型」往返。
+  if (preset.models.length) {
+    form.model = preset.models[0];
+    singleModels.value = preset.models.slice();
+    singleModelsError.value = "";
+  }
+  flashPreset(preset.label);
+}
+
+const poolPresetId = computed(() =>
+  selectedLlm.value ? matchPresetId(selectedLlm.value.base_url, selectedLlm.value.protocol) : "",
+);
+const poolPresetNote = computed(() => findPreset(poolPresetId.value)?.note || "");
+
+/** 端点池模式套用预设；名称只在还是默认的 llm-N 时才覆盖。 */
+function applyPoolPreset(id) {
+  const preset = findPreset(id);
+  const row = selectedLlm.value;
+  if (!preset || !row) return;
+  row.base_url = preset.baseUrl;
+  row.protocol = preset.protocol;
+  if (preset.models.length) {
+    row.model = preset.models[0];
+    row.models = preset.models.slice();
+  }
+  invalidateProviderKey(row);
+  if (/^llm-[0-9]+$/.test(String(row.name || ""))) row.name = preset.label;
+  flashPreset(preset.label);
+}
+
 
 function normalizeLlmProtocol(protocol) {
   return ["auto", "openai_chat", "anthropic_messages"].includes(protocol) ? protocol : "auto";
@@ -1151,6 +1201,13 @@ async function runCleanup() {
           </div>
 
           <div v-if="llmMode === 'single'" class="settings-grid llm-config-pane">
+            <label class="full">供应商预设
+              <select :value="singlePresetId" @change="applySinglePreset($event.target.value)">
+                <option value="">自定义（手动填写）</option>
+                <option v-for="p in LLM_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+              </select>
+              <small v-if="singlePresetNote" class="muted">{{ singlePresetNote }}</small>
+            </label>
             <label class="full">base_url
               <input v-model="form.base_url" required placeholder="https://api.deepseek.com/v1" @input="invalidateSingleKey" />
               <small class="muted">Coding Plan 填官方根地址即可（智谱 <code>…/api/coding/paas/v4</code>、方舟 <code>…/api/coding/v3</code>），不要再加 /v1。无版本号的根会自动补 /v1。</small>
@@ -1240,6 +1297,13 @@ async function runCleanup() {
               </div>
 
               <div class="provider-fields">
+                <label class="wide">供应商预设
+                  <select :value="poolPresetId" @change="applyPoolPreset($event.target.value)">
+                    <option value="">自定义（手动填写）</option>
+                    <option v-for="p in LLM_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+                  </select>
+                  <small v-if="poolPresetNote" class="muted">{{ poolPresetNote }}</small>
+                </label>
                 <label>名称 <input v-model="selectedLlm.name" placeholder="primary" /></label>
                 <label>协议
                   <select v-model="selectedLlm.protocol" @change="invalidateProviderKey(selectedLlm)">
