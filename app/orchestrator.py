@@ -2738,14 +2738,24 @@ class TaskRunner:
                 and not findings
                 and self._is_quota_error(error_text)
             )
+            # 网络/超时失败单独成道：它有自己的退避重试预算（NETWORK_RETRY_MAX），
+            # 不能混进 transient_llm_requeue——否则 5 次普通回队就判死，
+            # 走不到 network 分支的宽退避（实测该分支必须排在 transient_exhausted 之前）。
+            network_failure = (
+                verdict == Verdict.error.value
+                and not findings
+                and not provider_cooldown
+                and (failure_kind == "network" or self._is_network_error(error_text))
+            )
             transient_llm_error = (
                 verdict == Verdict.error.value
                 and not findings
                 and not provider_cooldown
+                and not network_failure
                 and (
                     failure_kind in {
                         "model_behavior", "tool_argument",
-                        "rate_limit", "timeout", "network", "upstream",
+                        "rate_limit", "timeout", "upstream",
                         "blocked", "permission", "unknown",
                     }
                     or self._is_transient_worker_error(error_text)
@@ -2766,13 +2776,7 @@ class TaskRunner:
                     }
                 )
             )
-            # 网络/超时失败：单独计数并指数退避重试，不能像内容类失败那样 1 次就判死。
-            # 实测这类死因出现 706 次、跨 9 个任务，其中很多只是瞬时抖动。
-            network_failure = (
-                verdict == Verdict.error.value
-                and not findings
-                and (failure_kind == "network" or self._is_network_error(error_text))
-            )
+            # 网络失败计数与退避就绪判断（network_failure 已在上面算好）
             network_retry_ready = False
             if network_failure:
                 ncnt = self._network_retry.get(target_id, 0) + 1

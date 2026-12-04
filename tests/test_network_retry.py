@@ -69,3 +69,28 @@ class WorkerLimitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransientExclusionTests(unittest.TestCase):
+    """网络失败不能混进 transient 计数：否则 5 次普通回队就判死，走不到宽退避分支。"""
+
+    def test_network_excluded_from_transient_set(self):
+        import inspect
+        from app import orchestrator as orch
+
+        src = inspect.getsource(orch.TaskRunner._persist_worker_result_once)
+        # transient 条件里必须显式排除 network_failure
+        self.assertIn("not network_failure", src)
+        # 网络分支必须排在 transient_exhausted 之后、llm_infra 之前——这里只校验存在性
+        self.assertIn("network_failure and network_retry_ready", src)
+
+    def test_network_branch_before_llm_infra(self):
+        import inspect
+        from app import orchestrator as orch
+
+        src = inspect.getsource(orch.TaskRunner._persist_worker_result_once)
+        idx_net = src.find("elif network_failure and network_retry_ready")
+        idx_llm = src.find("elif llm_infra_error")
+        self.assertGreater(idx_net, 0)
+        self.assertGreater(idx_llm, 0)
+        self.assertLess(idx_net, idx_llm, "网络分支必须在 llm_infra 之前，否则被它抢先")
