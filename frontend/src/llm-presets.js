@@ -15,11 +15,19 @@ export const PROTOCOLS = ["auto", "openai_chat", "anthropic_messages"];
 export const LLM_PRESETS = [
   {
     id: "opencode-zen",
-    label: "OpenCode Zen",
+    label: "OpenCode Zen（按量 / 免费）",
     baseUrl: "https://opencode.ai/zen/v1",
     protocol: "openai_chat",
     models: ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.4", "deepseek-v4-pro", "glm-5.3", "deepseek-v4.1-flash-free"],
     note: "OpenAI 兼容网关。带 -free 后缀的是免费模型；Key 在 opencode.ai/auth 取。",
+  },
+  {
+    id: "opencode-go",
+    label: "OpenCode Go（订阅套餐）",
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    protocol: "openai_chat",
+    models: ["deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3", "kimi-k3", "claude-haiku-5-5", "qwen3.8-max"],
+    note: "Go 订阅套餐专用端点，只列订阅内 37 个型号；和按量那档不是同一个 base_url。",
   },
   {
     id: "commandcode-openai",
