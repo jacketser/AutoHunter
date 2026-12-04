@@ -214,6 +214,12 @@ QUEUE_LIVENESS_CACHE_TTL = float(os.environ.get("QUEUE_LIVENESS_CACHE_TTL", "300
 QUEUE_LOW_SUCCESS_SKIP = os.environ.get("QUEUE_LOW_SUCCESS_SKIP", "1").lower() not in {"0", "false", "no"}
 QUEUE_LOW_SUCCESS_SCORE_THRESHOLD = float(os.environ.get("QUEUE_LOW_SUCCESS_SCORE_THRESHOLD", "-3.5"))
 QUEUE_TRANSIENT_PREFILTER_COOLDOWN = float(os.environ.get("QUEUE_TRANSIENT_PREFILTER_COOLDOWN", "900"))
+# 网络/超时失败的重试预算与退避：网络问题 ≠ 目标没洞，给足重试机会。
+NETWORK_RETRY_MAX = max(1, int(os.environ.get("NETWORK_RETRY_MAX", "4")))
+NETWORK_RETRY_BACKOFF = float(os.environ.get("NETWORK_RETRY_BACKOFF", "60"))   # 基数秒
+NETWORK_RETRY_BACKOFF_MAX = float(os.environ.get("NETWORK_RETRY_BACKOFF_MAX", "1800"))
+# 派发前探活失败的重试上限（比 worker 内的阈值宽，因为可能只是短暂抖动/限速）
+QUEUE_UNREACHABLE_MAX_RETRY = max(1, int(os.environ.get("QUEUE_UNREACHABLE_MAX_RETRY", "5")))
 QUEUE_TRANSIENT_PREFILTER_MAX_FAILURES = max(1, int(os.environ.get("QUEUE_TRANSIENT_PREFILTER_MAX_FAILURES", "3")))
 QUEUE_DISPATCH_CANDIDATE_LIMIT = max(30, int(os.environ.get("QUEUE_DISPATCH_CANDIDATE_LIMIT", "120")))
 # 同款簇冷却只需要「在途 + 最近死/跳过」，禁止每次派发把任务全表 dead/skipped 灌进内存。
@@ -443,6 +449,8 @@ class TaskRunner:
         self._worker_directive_lock = threading.Lock()
         # 临时 LLM 错误回队计数（内存级，不耗 retry_count）：防止模型持续抽风时目标无限回队。
         self._transient_llm_requeue: dict[str, int] = {}
+        # 网络/超时失败计数：与内容类失败分开累计，专供指数退避回队
+        self._network_retry: dict[str, int] = {}
         # 企业模式缓存：企业目标多为用户指定的具体资产，不做同款簇冷却/限流
         # （否则 pre-paycenter/test-gateway 等不同子系统会因"同簇打不穿3个"被误跳）。
         # 在 _tick 拿到 task 时刷新。
@@ -1117,13 +1125,31 @@ class TaskRunner:
             for target in batch:
                 probe = liveness.get(target.id) or {"alive": False}
                 if not probe.get("alive"):
+                    # 探活失败先退避重试，别一次就把目标判死：
+                    # 这类死因在库里 706 次、跨 9 个任务，很多只是瞬时抖动或限速。
+                    fail_n = int(target.prefilter_fail_count or 0) + 1
+                    target.prefilter_fail_count = fail_n
+                    target.assigned_worker = ""
+                    target.heartbeat_at = None
+                    target.last_error = (probe.get("reason") or "派发前探活失败")[:500]
+                    if fail_n < QUEUE_UNREACHABLE_MAX_RETRY:
+                        wait_s = min(
+                            NETWORK_RETRY_BACKOFF * (2 ** (fail_n - 1)),
+                            NETWORK_RETRY_BACKOFF_MAX,
+                        )
+                        target.status = "queued"
+                        target.verdict = ""
+                        target.dead_reason = ""
+                        target.prefilter_retry_at = utc_naive_now() + timedelta(seconds=wait_s)
+                        deferred_transient += 1
+                        continue
                     target.prefilter_retry_at = None
                     target.status = "dead"
                     target.verdict = "unreachable"
-                    target.assigned_worker = ""
-                    target.heartbeat_at = None
                     target.last_error = ""
-                    target.dead_reason = (probe.get("reason") or "派发前探活失败：目标访问不了")[:300]
+                    target.dead_reason = (
+                        f"探活连续失败 {fail_n} 次（{probe.get('reason') or '目标访问不了'}）"
+                    )[:300]
                     removed_unreachable += 1
                     continue
 
@@ -2740,6 +2766,18 @@ class TaskRunner:
                     }
                 )
             )
+            # 网络/超时失败：单独计数并指数退避重试，不能像内容类失败那样 1 次就判死。
+            # 实测这类死因出现 706 次、跨 9 个任务，其中很多只是瞬时抖动。
+            network_failure = (
+                verdict == Verdict.error.value
+                and not findings
+                and (failure_kind == "network" or self._is_network_error(error_text))
+            )
+            network_retry_ready = False
+            if network_failure:
+                ncnt = self._network_retry.get(target_id, 0) + 1
+                self._network_retry[target_id] = ncnt
+                network_retry_ready = ncnt <= NETWORK_RETRY_MAX
             # 自动深挖回火标记（worker 突破有线索时设置，用于日志）。
             auto_deepen_info = None
             # worker 主动回队标记；回队不是终态，不能再记 target_done。
@@ -3055,6 +3093,26 @@ class TaskRunner:
                     f"LLM 持续异常：临时错误回队已达上限 {MAX_TRANSIENT_LLM_REQUEUE} 次，模型服务可能不稳定"
                 )[:300]
                 self._transient_llm_requeue.pop(target_id, None)
+            elif network_failure and network_retry_ready:
+                # 网络/超时：回队并写冷却时间，由 ready_queue_clause 拦住立即重跑，
+                # 避免 5 秒内连撞几次就判死（这正是「网络问题不该放弃」的落点）。
+                ncnt = self._network_retry.get(target_id, 1)
+                wait_s = min(
+                    NETWORK_RETRY_BACKOFF * (2 ** (ncnt - 1)),
+                    NETWORK_RETRY_BACKOFF_MAX,
+                )
+                tgt.status = "queued"
+                tgt.verdict = ""
+                tgt.assigned_worker = ""
+                tgt.heartbeat_at = None
+                tgt.prefilter_retry_at = utc_naive_now() + timedelta(seconds=wait_s)
+                tgt.last_error = (error_text or "网络/超时失败")[:500]
+                tgt.dead_reason = ""
+                worker_requeue_info = (
+                    tgt.host,
+                    f"网络/超时失败，{int(wait_s)}s 后重试（第 {ncnt}/{NETWORK_RETRY_MAX} 次）",
+                    tgt.retry_count,
+                )
             elif llm_infra_error and tgt.retry_count < MAX_RETRY:
                 # LLM 基础设施失败（端点无权限/无货/限流/超时）不是「这个目标没洞」，
                 # 以前直接置 dead，等于把一半目标误判死刑（实测 2371 个 error 收尾）。
@@ -3080,6 +3138,10 @@ class TaskRunner:
             # 目标已离开「持续临时错误」状态（成功/无果/置dead），清理回队计数避免泄漏累积。
             if not transient_llm_error:
                 self._transient_llm_requeue.pop(target_id, None)
+            # 网络重试计数：只有真正离开重试态（成功/无果/置死）才清；
+            # 本轮回队重试必须保留，否则退避永远停在第一次。
+            if tgt.status != "queued" or not network_failure:
+                self._network_retry.pop(target_id, None)
             # LLM 端点池：本目标退出冷却态时清理其任务级 retry_after（PR #12）。
             if not provider_cooldown:
                 self._llm_provider_retry_after.pop(target_id, None)
@@ -3189,6 +3251,18 @@ class TaskRunner:
         }
 
     @staticmethod
+    @staticmethod
+    def _is_network_error(error: str) -> bool:
+        """网络/超时类失败：可重试，不代表目标无洞。"""
+        text = (error or "").lower()
+        return any(k in text for k in (
+            "network", "timeout", "timed out", "超时", "连接", "connection",
+            "unreachable", "no route", "dns", "解析", "网络",
+            # 常见解析/连接错误原文（worker 的 _tool_outcome 也用这批词）
+            "name or service not known", "temporary failure in name resolution",
+            "connection refused", "connection reset", "could not resolve",
+        ))
+
     def _is_transient_worker_error(error: str) -> bool:
         text = (error or "").lower()
         if not any(k in text for k in ("llm 调用失败", "llm 请求", "llm 网络", "llm 上游", "llm 端点")):

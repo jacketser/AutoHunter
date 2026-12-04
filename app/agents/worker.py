@@ -50,6 +50,9 @@ _WORKER_STATIC_PREFIX = (
 
 # LLM 调用失败时，worker 内软重试次数（清粘性后换端点/同端点再试），耗尽才整轮收尾回队。
 _WORKER_LLM_SOFT_RETRIES = int(os.environ.get("WORKER_LLM_SOFT_RETRIES", "3"))
+# 连续网络/超时多少次才放弃本轮（放弃的是「这次」，不是「这个目标」——
+# 交给编排层退避回队重试，见 orchestrator 的 network backoff）。
+_WORKER_NETWORK_FAIL_LIMIT = max(2, int(os.environ.get("WORKER_NETWORK_FAIL_LIMIT", "6")))
 _WORKER_LLM_SOFT_RETRY_KINDS = {
     "rate_limit", "timeout", "network", "upstream", "provider_cooldown",
     "blocked", "unknown", "quota",
@@ -594,8 +597,14 @@ class Worker:
                         "tool_argument",
                     )
                     break
-                if consecutive_network_failures >= 3:
-                    self._auto_finish("连续 3 次网络/超时失败，目标当前不可稳定验证，系统自动收敛。")
+                if consecutive_network_failures >= _WORKER_NETWORK_FAIL_LIMIT:
+                    # 网络/超时不等于「这个目标没洞」，也不该在几次抖动后判死。
+                    # 走 failure_kind=network 交给编排层回队 + 退避重试，而不是收尾成 no_vuln。
+                    self._auto_finish(
+                        f"连续 {consecutive_network_failures} 次网络/超时失败，"
+                        "目标当前不可稳定验证（未完成检测，回队退避重试）。",
+                        "network",
+                    )
                     break
                 if consecutive_failures >= 8:
                     self._auto_finish("连续 8 次工具失败且无新证据，系统自动收敛。")
