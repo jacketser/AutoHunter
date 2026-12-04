@@ -1,8 +1,15 @@
 // 供应商预设：给 LLM 端点池一键填好 base_url / protocol / 常用模型。
 //
-// 为什么要有：端点池里每条都要手填 base_url 与协议，而各家网关的「同一条链路」
-// 写法并不一致——同一个 CommandCode，走 OpenAI 协议的 base_url 要带 /v1，
-// 走 Anthropic 协议的反而不能带（客户端会自己拼 /v1/messages）。手填很容易踩。
+// 为什么要有：端点池里每条都要手填 base_url 与协议，各家写法并不一致，手填很容易踩。
+// 典型的两处坑：
+//   - OpenCode 分两档套餐、端点不同：按量/免费是 /zen/v1，Go 订阅是 /zen/go/v1；
+//     填错会拿到不属于自己套餐的型号。
+//   - 各家网关对版本号前缀的取舍不一（有的要带 /v1，有的不能带）。
+//
+// 协议范围：本仓库的预设只用 OpenAI Chat 协议（openai_chat）。
+// Anthropic Messages 入口不再提供——实际用的几个网关（OpenCode / CommandCode /
+// 各家中转）全都走 OpenAI 兼容协议，多一条 Anthropic 预设只是噪音。
+// 需要时在界面上手动选 anthropic_messages 即可，协议下拉本身仍然保留该选项。
 //
 // 数据来源说明：
 // - opencode / commandcode 的模型名是从它们公开的 /models 接口实际拉取后挑的常用项；
@@ -36,21 +43,6 @@ export const LLM_PRESETS = [
     protocol: "openai_chat",
     models: ["claude-opus-5-5", "gpt-6.2-astra", "deepseek/deepseek-v4-pro", "moonshotai/Kimi-K3"],
     note: "模型名多带厂商前缀（如 deepseek/deepseek-v4-pro），照抄即可。",
-  },
-  {
-    id: "commandcode-anthropic",
-    label: "Command Code（Anthropic 协议）",
-    baseUrl: "https://api.commandcode.ai/provider",
-    protocol: "anthropic_messages",
-    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
-    note: "同一网关的 Messages 入口。base_url 比 OpenAI 那条少一截 /v1，多了会 404。",
-  },
-  {
-    id: "anthropic",
-    label: "Anthropic 官方",
-    baseUrl: "https://api.anthropic.com",
-    protocol: "anthropic_messages",
-    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"],
   },
   {
     id: "openai",
