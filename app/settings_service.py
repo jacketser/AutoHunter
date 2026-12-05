@@ -118,6 +118,10 @@ def _clean_llm_providers(items: Any) -> list[dict[str, Any]]:
             "temperature": max(0.0, min(temperature, 2.0)),
             "weight": max(1, min(weight, 100)),
             "enabled": _provider_enabled(item.get("enabled", True)),
+            # 端点级限流（0=继承全局）；不同网关卡的东西不同，见 ratelimit.py。
+            "max_inflight": _limit_int(item.get("max_inflight")),
+            "rate_per_minute": _limit_float(item.get("rate_per_minute")),
+            "rate_per_second": _limit_float(item.get("rate_per_second")),
         })
     return providers
 
@@ -147,6 +151,25 @@ def _preserve_provider_keys(
                 break
             if old_key:
                 row["api_key"] = old_key
+        # 端点级限流参数：前端暂未提供输入框，UI 保存时不能把它们抹掉。
+        # 按 base_url + model + protocol 找回旧端点，只补用户没显式改过的字段。
+        row_identity = (
+            str(row.get("base_url") or "").strip().rstrip("/"),
+            str(row.get("model") or "").strip(),
+            normalize_llm_protocol(row.get("protocol")),
+        )
+        for old in old_providers:
+            old_identity = (
+                str(old.get("base_url") or "").strip().rstrip("/"),
+                str(old.get("model") or "").strip(),
+                normalize_llm_protocol(old.get("protocol")),
+            )
+            if old_identity != row_identity:
+                continue
+            for field in ("max_inflight", "rate_per_minute", "rate_per_second"):
+                if row.get(field) in (None, "") and old.get(field) not in (None, ""):
+                    row[field] = old.get(field)
+            break
         out.append(row)
     return out
 
@@ -305,6 +328,28 @@ def effective_settings() -> dict[str, Any]:
     }
 
 
+def _limit_int(value: object) -> int:
+    """端点级在途上限：空/非法/负数一律当 0（继承全局）。"""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return 0
+    try:
+        return max(0, int(float(text)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _limit_float(value: object) -> float:
+    """端点级速率（每分钟/每秒）：空/非法/负数一律当 0（继承全局）。"""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return 0.0
+    try:
+        return max(0.0, float(text))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _llm_config_from_provider(item: dict[str, Any], default_temperature: float) -> LLMConfig:
     return LLMConfig(
         base_url=str(item.get("base_url") or "").strip(),
@@ -314,6 +359,9 @@ def _llm_config_from_provider(item: dict[str, Any], default_temperature: float) 
         protocol=normalize_llm_protocol(item.get("protocol")),
         weight=max(1, min(int(item.get("weight") or 1), 100)),
         enabled=_provider_enabled(item.get("enabled", True)),
+        max_inflight=_limit_int(item.get("max_inflight")),
+        rate_per_minute=_limit_float(item.get("rate_per_minute")),
+        rate_per_second=_limit_float(item.get("rate_per_second")),
     )
 
 
@@ -361,6 +409,9 @@ def resolve_llm_providers(task: Task | None = None) -> list[LLMConfig]:
         protocol=protocol,
         weight=1,
         enabled=True,
+        max_inflight=_limit_int(mc.get("max_inflight")),
+        rate_per_minute=_limit_float(mc.get("rate_per_minute")),
+        rate_per_second=_limit_float(mc.get("rate_per_second")),
     )
     return [config] if config.api_key else []
 

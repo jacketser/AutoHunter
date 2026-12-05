@@ -34,7 +34,7 @@ from app.llm.health import (
     snapshot as health_snapshot,
 )
 from app.llm.usage import record_usage
-from app.llm.ratelimit import request_slot
+from app.llm.ratelimit import note_rate_limited, note_success, request_slot
 
 logger = logging.getLogger("autohunter.llm")
 
@@ -1074,6 +1074,14 @@ class LLMClient:
             self.config.base_url, self.config.model, self.config.api_key, self.config.protocol
         )
 
+    def _slot_kwargs(self) -> dict[str, Any]:
+        """当前端点的限流参数（0 表示继承全局默认）。"""
+        return {
+            "max_inflight": int(getattr(self.config, "max_inflight", 0) or 0),
+            "rate_per_second": float(getattr(self.config, "rate_per_second", 0) or 0),
+            "rate_per_minute": float(getattr(self.config, "rate_per_minute", 0) or 0),
+        }
+
     def _prompt_tools_enabled(self) -> bool:
         return self._tool_compat == "prompt" or self._current_provider_ref() in self._prompt_tools_providers
 
@@ -1334,6 +1342,7 @@ class LLMClient:
                 mark_provider_ok(
                     provider.base_url, provider.model, provider.api_key, provider.protocol
                 )
+                note_success(self._current_provider_ref())
                 self._sticky_provider_ref = provider_ref(
                     provider.base_url, provider.model, provider.api_key, provider.protocol
                 )
@@ -1512,12 +1521,12 @@ class LLMClient:
         for _attempt in range(max_retries + 5):
             try:
                 if self._messages_protocol:
-                    with request_slot(self._current_provider_ref()):
+                    with request_slot(self._current_provider_ref(), **self._slot_kwargs()):
                         return _finish(self._messages_chat(
                             messages, tools, active_tool_choice,
                             kwargs.get("temperature", 0.3), kwargs.get("max_tokens", 4096),
                         ))
-                with request_slot(self._current_provider_ref()):
+                with request_slot(self._current_provider_ref(), **self._slot_kwargs()):
                     resp = self.client.chat.completions.create(**kwargs)
                 self._record_openai_usage(resp)
                 return _finish(_coerce_chat_message(resp))
@@ -1528,6 +1537,9 @@ class LLMClient:
                     continue
                 last_exc = _classify_error(e)
                 kind = getattr(last_exc, "kind", "?")
+                if kind == "rate_limit":
+                    # 自适应降速：429 说明当前端点吃不下这个并发/速率，先减半再试。
+                    note_rate_limited(self._current_provider_ref())
                 # 协议自适应：端点用错协议（走错路径 404 等）时自动切 messages/openai 重试。
                 if self._maybe_switch_protocol(last_exc):
                     continue

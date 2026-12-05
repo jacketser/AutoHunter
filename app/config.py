@@ -32,6 +32,12 @@ class LLMConfig(BaseModel):
     protocol: str = os.environ.get("LLM_PROTOCOL", "auto")
     weight: int = int(os.environ.get("LLM_WEIGHT", "1"))
     enabled: bool = True
+    # 端点级限流：0 表示继承全局默认（LLM_MAX_INFLIGHT / LLM_RATE_PER_MINUTE / LLM_RATE_PER_SECOND）。
+    # 不同网关卡的东西不一样：有的卡并发（如周卡 6 路），有的卡每分钟次数（15/30 次）。
+    # 允许每个端点各配一套，互不干扰。
+    max_inflight: int = 0
+    rate_per_minute: float = 0
+    rate_per_second: float = 0
 
 
 class WorkerConfig(BaseModel):
