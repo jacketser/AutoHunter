@@ -324,6 +324,8 @@ def run_auto_proof(finding: Mapping[str, Any], *, timeout: float = 120.0) -> dic
             "detail": f"重放 {replay['status']}，提交记录 {claimed_status or '未知'}"
                       + ("；状态一致" if same_status else "；状态不一致"),
             "consistent": same_status,
+            # 存一小段响应，复审在 likely 时可以据此复用判断，不必再发一次包
+            "body_head": str(replay.get("text") or "")[:600],
         })
     else:
         checks.append({"name": "replay", "ok": False, "error": replay.get("error", "")})

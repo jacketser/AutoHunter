@@ -398,7 +398,11 @@ class Reviewer:
                     )
                     self._emit("reproduce_done", title=finding.title, reproduced=False, skipped=skip_why)
             else:
-                self._reproduce(finding, review)
+                # likely 且重放一致：直接用记录结果判断，省一次网络请求
+                if self._can_reuse_proof():
+                    self._reproduce_from_proof(finding, review)
+                else:
+                    self._reproduce(finding, review)
                 if not review.reproduced:
                     review.verdict = ReviewVerdict.deepen
                     review.confidence = Confidence.uncertain
@@ -438,6 +442,51 @@ class Reviewer:
             return proof_brief(proof)
         except Exception:
             return ""
+
+    def _can_reuse_proof(self) -> bool:
+        """likely 且重放状态一致时，复审可直接用已记录的重放结果判断，不再发一次包。"""
+        proof = getattr(self, "_auto_proof", None) or {}
+        if str(proof.get("verdict") or "") != "likely":
+            return False
+        for check in proof.get("checks") or []:
+            if isinstance(check, dict) and check.get("name") == "replay":
+                return bool(check.get("ok")) and bool(check.get("consistent", True))
+        return False
+
+    def _reproduce_from_proof(self, finding: Finding, review: Review) -> None:
+        """复用自动取证记录的重放结果做复现判断（不重新发包）。"""
+        proof = getattr(self, "_auto_proof", None) or {}
+        checks = {
+            str(check.get("name")): check
+            for check in (proof.get("checks") or [])
+            if isinstance(check, dict)
+        }
+        replay = checks.get("replay") or {}
+        detail = str(replay.get("detail") or "")
+        body = str(replay.get("body_head") or "")[:800]
+        self._emit("reproduce_start", title=finding.title, reused_proof=True)
+        try:
+            msg = self.llm.chat([
+                {"role": "system", "content": "你在做漏洞复现验证。根据已记录的重放结果，判断该漏洞是否被成功复现。只回 YES 或 NO 加一句理由。"},
+                {"role": "user", "content": (
+                    f"漏洞: {finding.title}\n预期: {finding.description[:500]}\n\n"
+                    f"自动取证重放结果: {detail}\n"
+                    f"状态码: {replay.get('status')}（提交时 {replay.get('claimed_status') or '未知'}）\n"
+                    f"响应片段:\n{body}\n\n该漏洞是否成功复现？"
+                )},
+            ], temperature=0.0)
+            verdict_text = (msg.content or "").strip()
+        except Exception as exc:
+            verdict_text = f"复现判断异常: {exc}"
+
+        reproduced = verdict_text.upper().startswith("YES")
+        review.reproduced = reproduced
+        if reproduced:
+            review.confidence = Confidence.confirmed
+        elif review.confidence == Confidence.confirmed:
+            review.confidence = Confidence.likely
+        review.reviewer_notes += f"\n[复现验证-复用重放] {verdict_text}"
+        self._emit("reproduce_done", title=finding.title, reproduced=reproduced, reused_proof=True)
 
     def _apply_auto_proof(self, review: Review, finding: Finding) -> None:
         """机械取证结论参与判定：确认→reproduced；现场失败→降可信度。"""
