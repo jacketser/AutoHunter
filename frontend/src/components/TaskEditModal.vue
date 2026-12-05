@@ -483,7 +483,7 @@ async function save() {
 
         <div class="settings-grid" style="margin-top: 12px">
           <label v-if="!isSiteMode">搜集最大页数 <input v-model="form.max_pages" type="number" min="1" max="200" /></label>
-          <label v-if="!isSiteMode">每页条数 <input v-model="form.page_size" type="number" min="1" max="1000" /></label>
+          <label v-if="!isSiteMode">每页条数 <input v-model="form.page_size" type="number" min="1" max="10000" /></label>
           <p v-if="!isSiteMode" class="field-hint full">分页对当前选用的测绘引擎生效。</p>
           <template v-if="!isSiteMode && engineIsFofa">
             <label>FOFA Key（任务级覆盖） <input v-model="form.fofa_key" type="password" placeholder="留空保留原值" /></label>

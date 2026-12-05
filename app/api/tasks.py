@@ -1284,7 +1284,7 @@ async def update_task(task_id: str, req: UpdateTaskRequest, session: AsyncSessio
         if "max_pages" in patch and patch["max_pages"] is not None:
             cfg["max_pages"] = max(1, min(int(patch["max_pages"]), 200))
         if "page_size" in patch and patch["page_size"] is not None:
-            cfg["page_size"] = max(1, min(int(patch["page_size"]), 1000))
+            cfg["page_size"] = max(1, min(int(patch["page_size"]), 10000))
         if "intent_mode" in patch and patch["intent_mode"] is not None:
             intent_mode = str(patch["intent_mode"]).strip()
             if intent_mode not in {"", "syntax", "intent"}:
