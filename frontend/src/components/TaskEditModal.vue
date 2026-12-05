@@ -76,6 +76,8 @@ const form = reactive({
   key_ref: "",
   model: "",
   protocol: "auto",
+  max_inflight: 0,
+  rate_per_minute: 0,
   prompt_version: "legacy",
   fofa_key: "",
   fofa_base_url: "",
@@ -156,7 +158,8 @@ function fill(task) {
   form.manual_targets = (task.manual_targets || []).join("\n");
   form.src_rules = task.src_rules || "";
   form.base_url = modelCfg.base_url || "";
-  form.api_key = "";
+  form.max_inflight = modelCfg.max_inflight ?? 0;
+  form.rate_per_minute = modelCfg.rate_per_minute ?? 0;  form.api_key = "";
   form.key_ref = modelCfg.key_ref || "";
   form.model = modelCfg.model || "";
   form.protocol = modelCfg.protocol || "auto";
@@ -268,6 +271,8 @@ async function save() {
       base_url: form.base_url,
       model: form.model,
       protocol: form.protocol,
+      max_inflight: Math.max(0, Number(form.max_inflight || 0)),
+      rate_per_minute: Math.max(0, Number(form.rate_per_minute || 0)),
     };
     if (form.api_key.trim()) modelConfig.api_key = form.api_key.trim();
   }
@@ -458,6 +463,14 @@ async function save() {
             </select>
           </label>
           <label>模型 api_key <input v-model="form.api_key" :required="!form.key_ref" type="password" :placeholder="form.key_ref ? '已配置，留空保留原值' : 'sk-...'" /></label>
+          <label>并发上限
+            <input v-model.number="form.max_inflight" type="number" min="0" step="1" />
+            <small class="muted">0=跟随系统</small>
+          </label>
+          <label>每分钟请求
+            <input v-model.number="form.rate_per_minute" type="number" min="0" step="1" />
+            <small class="muted">0=跟随系统</small>
+          </label>
         </div>
 
         <LlmPoolEditor

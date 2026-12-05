@@ -187,6 +187,9 @@ class LLMSettingsDTO(BaseModel):
     model: Optional[str] = None
     protocol: Optional[str] = None
     temperature: Optional[float] = None
+    max_inflight: Optional[int] = None
+    rate_per_minute: Optional[float] = None
+    rate_per_second: Optional[float] = None
     providers: Optional[list[dict[str, Any]]] = None
 
 

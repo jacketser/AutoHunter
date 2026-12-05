@@ -409,9 +409,9 @@ def resolve_llm_providers(task: Task | None = None) -> list[LLMConfig]:
         protocol=protocol,
         weight=1,
         enabled=True,
-        max_inflight=_limit_int(mc.get("max_inflight")),
-        rate_per_minute=_limit_float(mc.get("rate_per_minute")),
-        rate_per_second=_limit_float(mc.get("rate_per_second")),
+        max_inflight=_limit_int(mc.get("max_inflight") or eff.get("max_inflight")),
+        rate_per_minute=_limit_float(mc.get("rate_per_minute") or eff.get("rate_per_minute")),
+        rate_per_second=_limit_float(mc.get("rate_per_second") or eff.get("rate_per_second")),
     )
     return [config] if config.api_key else []
 
@@ -581,6 +581,9 @@ def public_settings_view() -> dict[str, Any]:
             "model": llm["model"],
             "temperature": llm["temperature"],
             "protocol": normalize_llm_protocol(llm.get("protocol")),
+            "max_inflight": _limit_int(llm.get("max_inflight")),
+            "rate_per_minute": _limit_float(llm.get("rate_per_minute")),
+            "rate_per_second": _limit_float(llm.get("rate_per_second")),
             "api_key": mask_secret(single_key),
             "api_key_set": bool(single_key),
             "key_ref": secret_ref(single_key),

@@ -133,6 +133,9 @@ const form = reactive({
   model: "",
   protocol: "openai_chat",
   temperature: 0.3,
+  // 端点级限流：0=继承全局（.env 的 LLM_MAX_INFLIGHT / LLM_RATE_PER_MINUTE）
+  max_inflight: 0,
+  rate_per_minute: 0,
   api_key_set: false,
   llm_providers: [],
   fofa_key: "",
@@ -180,6 +183,8 @@ function newLlmProvider() {
     protocol: form.protocol || "openai_chat",
     temperature: Number(form.temperature ?? 0.3),
     weight: 1,
+    max_inflight: 0,
+    rate_per_minute: 0,
     enabled: true,
     testing: false,
     models: [],
@@ -259,6 +264,8 @@ function loadLlmProviders(items = [], { resetSelection = true } = {}) {
     protocol: normalizeLlmProtocol(provider.protocol),
     temperature: provider.temperature ?? form.temperature ?? 0.3,
     weight: provider.weight ?? 1,
+    max_inflight: provider.max_inflight ?? 0,
+    rate_per_minute: provider.rate_per_minute ?? 0,
     enabled: provider.enabled !== false,
     testing: false,
     models: [],
@@ -362,6 +369,8 @@ function buildLlmProvider(provider) {
     protocol: normalizeLlmProtocol(provider.protocol),
     temperature: Number(provider.temperature ?? form.temperature ?? 0.3),
     weight: Math.max(1, Math.min(100, Number(provider.weight || 1))),
+    max_inflight: Math.max(0, Number(provider.max_inflight || 0)),
+    rate_per_minute: Math.max(0, Number(provider.rate_per_minute || 0)),
     enabled: provider.enabled !== false,
   };
 }
@@ -599,6 +608,8 @@ async function load() {
     form.model = s.llm?.model || "";
     form.protocol = normalizeLlmProtocol(s.llm?.protocol);
     form.temperature = s.llm?.temperature ?? 0.3;
+    form.max_inflight = s.llm?.max_inflight ?? 0;
+    form.rate_per_minute = s.llm?.rate_per_minute ?? 0;
     form.api_key = "";
     form.key_ref = s.llm?.key_ref || "";
     form.api_key_set = s.llm?.api_key_set;
@@ -701,6 +712,8 @@ async function save({ silent = false } = {}) {
         model: form.model,
         protocol: form.protocol,
         temperature: Number(form.temperature),
+        max_inflight: Math.max(0, Number(form.max_inflight || 0)),
+        rate_per_minute: Math.max(0, Number(form.rate_per_minute || 0)),
         providers: buildLlmProviders(),
       },
       fofa: {
@@ -1227,6 +1240,14 @@ async function runCleanup() {
             <label>temperature
               <input v-model="form.temperature" type="number" step="0.1" min="0" max="2" />
             </label>
+            <label>并发上限
+              <input v-model.number="form.max_inflight" type="number" min="0" step="1" />
+              <small class="muted">同时在途请求数，0=继承全局（.env）</small>
+            </label>
+            <label>每分钟请求
+              <input v-model.number="form.rate_per_minute" type="number" min="0" step="1" />
+              <small class="muted">次数型网关用，0=继承全局</small>
+            </label>
             <label class="full">模型名
               <LlmModelPicker
                 v-model="form.model"
@@ -1326,6 +1347,14 @@ async function runCleanup() {
                 </label>
                 <label>temperature
                   <input v-model="selectedLlm.temperature" type="number" step="0.1" min="0" max="2" />
+                </label>
+                <label>并发上限
+                  <input v-model.number="selectedLlm.max_inflight" type="number" min="0" step="1" />
+                  <small class="muted">0=继承全局（.env）</small>
+                </label>
+                <label>每分钟请求
+                  <input v-model.number="selectedLlm.rate_per_minute" type="number" min="0" step="1" />
+                  <small class="muted">0=继承全局</small>
                 </label>
                 <label>权重
                   <input v-model="selectedLlm.weight" type="number" min="1" max="100" />
