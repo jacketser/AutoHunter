@@ -136,6 +136,15 @@ class AutoProofTests(unittest.TestCase):
         self.assertEqual(proof["verdict"], "skipped")
         self.assertIn("error", proof)
 
+    def test_write_finding_skipped(self) -> None:
+        proof = run_auto_proof(finding(
+            vuln_type="unauthorized_delete",
+            title="未授权删除用户",
+            poc="curl -X DELETE 'https://target.test/api/user/1'",
+        ))
+        self.assertEqual(proof["verdict"], "skipped")
+        self.assertIn("不自动重放", proof["error"])
+
 
 class BriefTests(unittest.TestCase):
     def test_brief(self) -> None:

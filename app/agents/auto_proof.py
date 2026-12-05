@@ -257,6 +257,29 @@ def _oob_check(req: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
+def _unsafe_to_replay(finding: Mapping[str, Any]) -> tuple[bool, str]:
+    """写/删类请求不自动重放：既可能重复副作用，也没有必要（害处 > 收益）。"""
+    try:
+        from types import SimpleNamespace
+
+        from app.agents.write_proof import should_skip_live_replay
+
+        obj = SimpleNamespace(
+            vuln_type=finding.get("vuln_type", ""),
+            title=finding.get("title", ""),
+            target_url=finding.get("target_url", ""),
+            description=finding.get("description", ""),
+            poc=finding.get("poc", ""),
+            raw_request=finding.get("raw_request", ""),
+            raw_response=finding.get("raw_response", ""),
+            evidence=finding.get("evidence") or {},
+            self_check=finding.get("self_check") or {},
+        )
+        return should_skip_live_replay(obj, str(finding.get("poc") or ""))
+    except Exception:
+        return False, ""
+
+
 def run_auto_proof(finding: Mapping[str, Any], *, timeout: float = 120.0) -> dict[str, Any]:
     started = time.monotonic()
     vuln_type = str(finding.get("vuln_type") or "")
@@ -275,6 +298,14 @@ def run_auto_proof(finding: Mapping[str, Any], *, timeout: float = 120.0) -> dic
     if not req:
         proof["verdict"] = "skipped"
         proof["error"] = "没有可重放的原始请求（raw_request 为空或无法解析）"
+        proof["duration_ms"] = int((time.monotonic() - started) * 1000)
+        return proof
+
+    skip_replay, skip_why = _unsafe_to_replay(finding)
+    if skip_replay:
+        proof["verdict"] = "skipped"
+        proof["error"] = f"写/删类请求不自动重放（{skip_why}）"
+        proof["checks"].append({"name": "replay", "ok": False, "skipped": skip_why})
         proof["duration_ms"] = int((time.monotonic() - started) * 1000)
         return proof
 
