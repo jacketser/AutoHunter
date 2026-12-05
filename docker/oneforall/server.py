@@ -8,9 +8,11 @@ import csv
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = "/opt/OneForAll"
@@ -28,6 +30,20 @@ def _read_csv(domain: str) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
+def _is_wildcard(domain: str) -> bool:
+    """随机子域能解析 → 泛解析。爆破对泛解析没有意义（全部会解析到同一个 IP 被丢弃）。"""
+    probe = f"{uuid.uuid4().hex[:10]}.{domain}"
+    old = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(5)
+    try:
+        socket.gethostbyname(probe)
+        return True
+    except Exception:
+        return False
+    finally:
+        socket.setdefaulttimeout(old)
+
+
 def run_oneforall(payload: dict) -> dict:
     domain = str(payload.get("domain") or "").strip().lower()
     if not DOMAIN_RE.match(domain):
@@ -37,6 +53,11 @@ def run_oneforall(payload: dict) -> dict:
     if port not in ("small", "medium", "large"):
         port = "small"
     timeout = max(60, min(int(payload.get("timeout") or 900), 1800))
+
+    wildcard = _is_wildcard(domain)
+    brute_skipped = wildcard and brute
+    if wildcard:
+        brute = False
 
     cmd = [os.sys.executable, "oneforall.py", "--target", domain,
            "--alive", "True", "--port", port, "--fmt", "csv"]
@@ -54,6 +75,8 @@ def run_oneforall(payload: dict) -> dict:
     return {
         "ok": proc.returncode == 0,
         "domain": domain,
+        "wildcard": wildcard,
+        "brute_skipped": brute_skipped,
         "exit_code": proc.returncode,
         "duration": round(time.time() - started, 1),
         "csv_rows": len(rows),

@@ -1008,7 +1008,9 @@ async def task_oneforall(
         payload={"domain": domain, "duration": result.get("duration"), **stats},
     ))
     await session.commit()
-    return {"ok": True, "domain": domain, "duration": result.get("duration"), **stats}
+    return {"ok": True, "domain": domain, "duration": result.get("duration"),
+            "wildcard_domain": result.get("wildcard"),
+            "brute_skipped": result.get("brute_skipped"), **stats}
 
 
 @router.get("/{task_id}/retro")
