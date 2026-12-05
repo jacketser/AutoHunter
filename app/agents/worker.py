@@ -1148,6 +1148,22 @@ class Worker:
                            message=f"注册测试账号并登记为身份 {result.get('identity', '')}")
             return result
 
+        if name == "temp_email_new":
+            self._mark_tool_used(name, rnd)
+            return self._temp_email_new(args)
+
+        if name == "temp_email_poll":
+            self._mark_tool_used(name, rnd)
+            return self._temp_email_poll(args)
+
+        if name == "register_two_accounts":
+            self._mark_tool_used(name, rnd)
+            result = self._register_two_accounts(args)
+            if result.get("ok"):
+                self._emit("accounts_registered", round=rnd,
+                           message=f"自动注册 {len(result.get('accounts') or [])} 个测试账号")
+            return result
+
         if name == "record_account":
             self._mark_tool_used(name, rnd)
             result = self.executor.record_account(
@@ -1756,6 +1772,148 @@ class Worker:
         self._reported_coverage.append(record)
         self._emit("coverage_reported", route=record["route"], summary=summary[:180], endpoints=len(endpoints))
         return {"ok": True, "message": "覆盖记录已记下，后续同站 worker 会看到摘要。继续补盲区或 finish。"}
+
+    # ---------- 临时邮箱 / 双账号自动注册（P2-5） ----------
+
+    def _temp_email_new(self, args: dict) -> dict:
+        from app.tools.tempmail import TempMailError, TempMailbox
+
+        try:
+            box = TempMailbox()
+            info = box.create(prefix=str(args.get("prefix") or "SRC_TEST"))
+        except TempMailError as exc:
+            return {
+                "ok": False,
+                "error": str(exc)[:300],
+                "guidance": "临时邮箱服务暂不可用；改用目标站已有测试邮箱，或跳过邮箱验证环节。",
+            }
+        boxes = getattr(self, "_mailboxes", None)
+        if boxes is None:
+            boxes = self._mailboxes = {}
+        boxes[info["address"]] = box
+        self._last_mailbox = info["address"]
+        return {
+            "ok": True,
+            "address": info["address"],
+            "guidance": (
+                "把 address 填进注册表单的邮箱字段；注册后调 temp_email_poll 看验证邮件，"
+                "从返回的 codes / links 里取验证码或激活链接。"
+            ),
+        }
+
+    def _temp_email_poll(self, args: dict) -> dict:
+        from app.tools.tempmail import TempMailError, extract_codes
+
+        address = str(args.get("address") or "").strip() or getattr(self, "_last_mailbox", "")
+        boxes = getattr(self, "_mailboxes", None) or {}
+        box = boxes.get(address)
+        if box is None:
+            return {"ok": False, "error": "还没有用 temp_email_new 创建邮箱，或地址不对。"}
+        try:
+            messages = box.messages(limit=int(args.get("limit") or 5))
+            details: list[dict] = []
+            for item in messages:
+                text = box.message_text(item["id"]) if item.get("id") else ""
+                details.append({
+                    **item,
+                    **extract_codes(text),
+                    "text_head": text[:500],
+                })
+        except TempMailError as exc:
+            return {"ok": False, "error": str(exc)[:300], "guidance": "隔几秒再 poll 一次。"}
+        return {
+            "ok": True,
+            "address": box.address,
+            "count": len(details),
+            "messages": details,
+            "guidance": "有 codes 就把验证码填进验证接口；有 links 先访问激活，再登录拿会话。",
+        }
+
+    def _register_two_accounts(self, args: dict) -> dict:
+        """自动注册两个测试账号（b/c），用于越权差分；邮箱用临时邮箱。
+
+        data / json_body 里的 ``{email}`` 与 ``{username}`` 会被替换成实际值，
+        这样同一份表单模板能适配不同站点。
+        """
+        from app.tools.tempmail import TempMailError, TempMailbox
+
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return {"ok": False, "error": "url 不能为空：填注册接口地址"}
+        data = args.get("data")
+        json_body = args.get("json_body")
+        headers = args.get("headers") or None
+        prefix = str(args.get("account_prefix") or "SRC_TEST")[:20]
+        raw_labels = args.get("identities") or ["b", "c"]
+        labels = [str(item)[:32] for item in raw_labels][:2]
+        while len(labels) < 2:
+            labels.append("c" if labels else "b")
+
+        accounts: list[dict] = []
+        boxes = getattr(self, "_mailboxes", None)
+        if boxes is None:
+            boxes = self._mailboxes = {}
+        for index, label in enumerate(labels):
+            try:
+                box = TempMailbox()
+                info = box.create(prefix=prefix)
+            except TempMailError as exc:
+                return {"ok": False, "error": f"第 {index + 1} 个邮箱创建失败：{exc}"[:300],
+                        "accounts": accounts}
+            boxes[info["address"]] = box
+            username = f"{prefix}_{label}_{int(time.time())}"
+            mapping = {"{email}": info["address"], "{username}": username}
+            result = self.executor.register_account(
+                identity=label,
+                url=url,
+                method=str(args.get("method") or "POST"),
+                data=self._fill_placeholders(data, mapping),
+                json_body=self._fill_placeholders(json_body, mapping),
+                headers=headers,
+                follow_redirects=args.get("follow_redirects", True) is not False,
+                account_name=username,
+                contact=info["address"],
+                usage=str(args.get("usage") or "")[:300],
+                privilege=str(args.get("privilege") or "user"),
+                allow_duplicate=True,
+            )
+            accounts.append({
+                "identity": label,
+                "username": username,
+                "email": info["address"],
+                "ok": bool(result.get("ok")),
+                "account_id": result.get("account_id", ""),
+                "status": result.get("status"),
+                "error": result.get("error", ""),
+            })
+            if not result.get("ok"):
+                return {
+                    "ok": False,
+                    "accounts": accounts,
+                    "error": f"注册 {label} 失败：{str(result.get('error') or '')[:200]}",
+                    "guidance": "确认注册字段名与占位符；有的站点密码要满足复杂度，或需要验证码。",
+                }
+        return {
+            "ok": True,
+            "accounts": accounts,
+            "guidance": (
+                f"两个账号已注册并登记为身份 {labels[0]}/{labels[1]}；"
+                "如注册后需要邮箱验证，用 temp_email_poll 取验证码/链接完成激活；"
+                f"然后 compare_as(url, [\"a\", \"{labels[0]}\"]) 对比同一接口，验证越权。"
+            ),
+        }
+
+    @staticmethod
+    def _fill_placeholders(value: Any, mapping: dict[str, str]) -> Any:
+        if isinstance(value, str):
+            for key, replacement in mapping.items():
+                value = value.replace(key, replacement)
+            return value
+        if isinstance(value, list):
+            return [Worker._fill_placeholders(item, mapping) for item in value]
+        if isinstance(value, dict):
+            return {key: Worker._fill_placeholders(item, mapping) for key, item in value.items()}
+        return value
 
     def _submit_finding(self, args: dict) -> dict:
         """Pydantic 兜底校验（双保险），失败返回错误让模型修正。"""

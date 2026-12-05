@@ -485,6 +485,55 @@ SESSION_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "temp_email_new",
+            "description": "申请一个一次性邮箱地址，给需要邮箱验证的注册/找回流程用。拿到地址后填进注册表单，注册完用 temp_email_poll 取验证码或激活链接。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prefix": {"type": "string", "description": "地址前缀，默认 SRC_TEST，便于识别和清理", "default": "SRC_TEST"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "temp_email_poll",
+            "description": "查看临时邮箱收到的邮件，自动提取验证码（codes）和链接（links）以及正文片段。注册/找回后等 3-5 秒再查，没有就再等一会儿重试。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "address": {"type": "string", "description": "temp_email_new 返回的地址；不填则用最近创建的那个"},
+                    "limit": {"type": "integer", "description": "最多看几封，默认 5", "default": 5},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "register_two_accounts",
+            "description": "自动注册两个测试账号（默认身份 b/c），邮箱用临时邮箱，完成后自动登记身份与测试账号台账。data/json_body 里用 {email} 和 {username} 占位符，会被替换成实际值。用于越权/IDOR 双账号差分：先注册，再 compare_as 同一接口。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "注册接口完整地址"},
+                    "method": {"type": "string", "default": "POST"},
+                    "data": {"type": "string", "description": "表单字符串，可用占位符，如 username={username}&password=Passw0rd!A&email={email}"},
+                    "json_body": {"type": "object", "description": "JSON 注册体，字符串值里可用占位符"},
+                    "headers": {"type": "object", "description": "额外请求头", "additionalProperties": {"type": "string"}},
+                    "identities": {"type": "array", "items": {"type": "string"}, "description": "两个身份名，默认 [\"b\",\"c\"]"},
+                    "account_prefix": {"type": "string", "description": "账号名前缀，默认 SRC_TEST", "default": "SRC_TEST"},
+                    "privilege": {"type": "string", "description": "注册出来的账号权限，通常 user", "default": "user"},
+                    "usage": {"type": "string", "description": "用途说明，如「越权差分第二账号」"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
 ]
 
 

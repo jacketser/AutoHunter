@@ -1131,6 +1131,7 @@ class ToolExecutor:
         contact: str = "",
         usage: str = "",
         privilege: str = "user",
+        allow_duplicate: bool = False,
     ) -> dict[str, Any]:
         """注册一个测试账号，并把拿到的会话直接登记成命名身份。
 
@@ -1157,7 +1158,7 @@ class ToolExecutor:
             host = (safe_urlparse(target).hostname or "").lower()
         except Exception:
             host = ""
-        existing = accounts_ledger.find_active(host) if host else None
+        existing = accounts_ledger.find_active(host) if (host and not allow_duplicate) else None
         if existing:
             return {
                 "ok": False,
