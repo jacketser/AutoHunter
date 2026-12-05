@@ -205,6 +205,7 @@ Powered By **StanleyNull** · 作者 EduSRC 主页：<https://src.sjtu.edu.cn/pr
 
 - [这是什么](#这是什么)
 - [功能亮点](#功能亮点)
+- [挖掘流水线里的自动化能力](#挖掘流水线里的自动化能力)
 - [快速开始](#快速开始)
 - [创建任务](#创建任务)
 - [必填与推荐配置](#必填与推荐配置)
@@ -260,6 +261,34 @@ flowchart LR
 | 🎯 **指纹 → POC 直连** | 指纹命中 15 类已知系统（致远/通达/泛微/Shiro/Fastjson/CAS 等）时只跑匹配的 nuclei 模板，线索回来再复现 |
 | 🛡️ **内置 WAF + 鉴权** | 应用层 WAF 默认开启，多角色访问令牌（全权/只读/观摩） |
 | 💾 **数据库备份** | 设置页一键下载/恢复 SQLite（在线一致快照），可选打包工作目录，服务器定时留快照 |
+
+---
+
+## 挖掘流水线里的自动化能力
+
+> 这些能力是 Worker 与复审的「助手」，不替代判断：结果都会回到 Worker / 复审，最终仍以 `http_request` 复现为准。
+
+### 无头浏览器（`browser_*`）
+
+镜像内置无头 Chromium。`browser_open` 打开页面并抓取 XHR、`browser_click` / `browser_fill` 走真实交互、`browser_eval` 在页面上下文执行 JS（可直接调用页面自己的加密/签名函数再发请求）。适合 SPA、CAS/SSO 多跳、接口只在 XHR 里的场景；每个 Worker 懒启动、结束即关。想用自备 Chromium 时设 `AH_BROWSER_EXECUTABLE`。
+
+### 自动取证（复审前）
+
+漏洞落库后先跑机械验证，再交给 AI 复审：
+
+- 原样重放，比对状态码/长度是否与提交一致；
+- 匿名差分：去掉 Cookie/Authorization 再放一次，判断是不是真未授权；
+- XSS 看 payload 是否原样反射；SSRF 换新带外子域看回连；SQL 注入用 sqlmap 单请求验证（不 dump）。
+
+结论分四档：`confirmed / likely / failed / skipped`。`confirmed` 直接把置信度拉满并跳过现场复放，`failed` 自动降级；写/删类请求不重放。结果在漏洞列表徽标与详情抽屉里都能看到（接口字段 `auto_proof`）。
+
+### 双账号注册闭环
+
+`temp_email_new` 拿一次性邮箱，`temp_email_poll` 取验证码/激活链接；`register_two_accounts` 一次注册两个测试账号（表单里用 `{email}` / `{username}` 占位符），自动登记身份与测试账号台账，随后 `compare_as` 做越权差分。默认邮箱服务是 mail.tm，可用 `AH_TEMPMAIL_BASE_URL` 换成兼容实现。
+
+### 指纹 → POC 直连
+
+指纹命中已知系统（致远/通达/泛微/锐捷/Spring/Shiro/Fastjson/Log4j/ThinkPHP/Druid/Nacos/Jenkins/GitLab/Zabbix/Jira，以及金智/正方/URP/MaxKey 这类 CAS 家族）时，`fingerprint_pocs` 只跑该系统的 nuclei 模板——模板路径写死在代码里、不接受任意模板参数，所以不算泛扫。命中只当线索，仍要 `http_request` 复现。模板目录用 `AH_NUCLEI_TEMPLATES` 覆盖。
 
 ---
 
@@ -421,6 +450,9 @@ body="管理" && org="China Education and Research Network Center"
 | `FOFA_BASE_URL` | 可选 | 自定义 FOFA API 端点（私有/镜像/代理） | 默认 `https://fofa.info` |
 | `AUTOHUNTER_API_TOKEN` | ⭐ 强烈建议 | 控制台全权限令牌，**不设则任何人可访问** | `install.sh` 自动生成，或自填随机串 |
 | `AUTOHUNTER_HOST_PORT` | 默认 18800 | 对外访问端口 | 按需 |
+| `AH_BROWSER_EXECUTABLE` | 可选 | 自备 Chromium 可执行路径；不填用镜像自带的 | 如 `/usr/bin/chromium` |
+| `AH_TEMPMAIL_BASE_URL` | 可选 | 临时邮箱 API（注册双账号用），默认 `https://api.mail.tm` | 兼容 mail.tm 协议即可 |
+| `AH_NUCLEI_TEMPLATES` | 可选 | nuclei 模板根目录（指纹→POC 直连用），默认 `/root/nuclei-templates` | 自定义模板集时覆盖 |
 
 > 其余参数（Worker 预算、并发、超时、WAF 等）都有合理默认，见 `.env.example` 注释按需微调。
 > 也支持**不填 `.env`、直接在控制台「设置」页填 LLM/FOFA Key**——存进数据库，优先级高于 `.env`。
