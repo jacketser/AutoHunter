@@ -21,6 +21,7 @@ from app.agents.prompts import is_enterprise_src, normalize_worker_prompt_versio
 from app.agents.backdoor_proof import weak_backdoor_block_reason
 from app.agents.edu_scope import edu_bombing_block_reason
 from app.agents.write_proof import HARMLESS_PROTOCOL, weak_write_block_reason
+from app.agents.tool_args import parse_tool_arguments
 from app.agents import auth_bootstrap
 from app.config import worker_config
 from app.tools.cookie_manager import CookieHub
@@ -57,6 +58,57 @@ _WORKER_LLM_SOFT_RETRY_KINDS = {
     "rate_limit", "timeout", "network", "upstream", "provider_cooldown",
     "blocked", "unknown", "quota",
 }
+
+
+def _attempt_arg_brief(name: str, args: dict[str, Any]) -> str:
+    """把一次工具调用压缩成一行，供深挖台账回放。"""
+    if not isinstance(args, dict):
+        return str(args)[:160]
+    if name == "http_request":
+        return f"{str(args.get('method') or 'GET').upper()} {str(args.get('url') or '')}"[:200]
+    if name in ("run_shell", "exec_shell"):
+        cmd = args.get("command") or args.get("cmd") or ""
+        return str(cmd)[:200]
+    if name in ("submit_finding", "finish", "record_fact", "report_intel",
+                "report_coverage", "finish_round"):
+        return ""
+    try:
+        return json.dumps(args, ensure_ascii=False)[:160]
+    except (TypeError, ValueError):
+        return str(args)[:160]
+
+
+def _record_attempt(
+    attempts: list[dict], rnd: int, name: str, args: dict[str, Any], result: Any
+) -> None:
+    """记录「这一轮试过什么、结果如何」，供下一轮深挖 prompt 回放。
+
+    只保留最近 24 条：台账是给模型看的，不是审计日志；太长会挤占上下文。
+    """
+    if str(name) in (
+        "submit_finding", "finish", "record_fact", "report_intel",
+        "report_coverage", "finish_round",
+    ):
+        return
+    if isinstance(result, dict):
+        ok = bool(result.get("ok")) and not result.get("error")
+    else:
+        ok = False
+    record: dict[str, Any] = {
+        "round": int(rnd),
+        "tool": str(name)[:40],
+        "arg": _attempt_arg_brief(name, args),
+        "ok": ok,
+    }
+    if not ok and isinstance(result, dict):
+        err = result.get("error") or result.get("blocked") or ""
+        if err:
+            record["error"] = str(err)[:140]
+    if not record["tool"] and not record["arg"]:
+        return
+    attempts.append(record)
+    if len(attempts) > 24:
+        del attempts[:-24]
 
 
 class Worker:
@@ -353,6 +405,7 @@ class Worker:
 
         rounds = 0
         no_tool_rounds = 0
+        attempts: list[dict] = []
         # auto 兼容模式下，检测到「哑模型」(全程零工具)时只自愈切一次提示词模拟，避免反复切
         tool_compat_selfheal_tried = False
         consecutive_failures = 0
@@ -539,16 +592,25 @@ class Worker:
                     cancelled_mid = True
                     break
                 name = tc.function.name
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError as e:
+                raw_args = tc.function.arguments or ""
+                malformed = ""
+                if raw_args.strip():
+                    try:
+                        json.loads(raw_args)
+                    except json.JSONDecodeError as exc:
+                        malformed = str(exc)
+                args, arg_error = parse_tool_arguments(raw_args)
+                if arg_error:
                     args = {}
                     result = self._tool_arg_error(
                         name, "valid JSON arguments",
-                        f"工具参数不是合法 JSON：{e}。请修正后只做一个高价值验证请求；无明确验证动作就 finish(no_vuln)。",
+                        f"工具参数不是合法 JSON：{arg_error}。请修正后只做一个高价值验证请求；无明确验证动作就 finish(no_vuln)。",
                     )
-                    self._emit("tool_arg_error", round=rounds, tool=name, error=str(e))
+                    self._emit("tool_arg_error", round=rounds, tool=name, error=arg_error)
                 else:
+                    if malformed:
+                        # 模型给的参数带围栏/前后缀/尾逗号，已确定性修复；记一笔便于度量。
+                        self._emit("tool_arg_repaired", round=rounds, tool=name, error=malformed)
                     try:
                         result = self._dispatch(name, args, rounds)
                     except Exception as e:
@@ -558,6 +620,7 @@ class Worker:
                             "guidance": "不要重复触发同一异常。请换成最小可验证请求；若无明确路径就 finish(no_vuln)。",
                         }
                         self._emit("tool_exception", round=rounds, tool=name, error=str(e))
+                _record_attempt(attempts, rounds, name, args, result)
                 # 工具失败时注入针对性恢复提示，帮模型在同流里快速纠偏而非从头推理。
                 hint = self._recovery_hint(name, result)
                 if hint:
@@ -678,6 +741,7 @@ class Worker:
             deepen_lead=(self._finished or {}).get("deepen_lead", ""),
             reported_intel=self._reported_intel,
             reported_coverage=self._reported_coverage,
+            attempts=attempts,
             end_reason=(
                 "finished" if self._finished
                 else ("max_rounds" if rounds >= max_rounds else "exception")
@@ -864,13 +928,24 @@ class Worker:
         if history:
             parts.append("")
             parts.append("⛔ 前几轮已经试过、并且确认打不穿的路径（不要再原地重试，换角度）：")
+            shown_tried = 0
             for item in history[-6:]:
                 n = item.get("n") or "?"
-                tried = str(item.get("directive") or "").strip()
+                directive_text = str(item.get("directive") or "").strip()
                 cov = item.get("coverage")
                 tail = f"（该轮新覆盖 {cov} 条）" if isinstance(cov, int) and cov else ""
-                if tried:
-                    parts.append(f"- 第{n}轮：{tried[:300]}{tail}")
+                if directive_text:
+                    parts.append(f"- 第{n}轮：{directive_text[:300]}{tail}")
+                for att in item.get("tried") or []:
+                    if shown_tried >= 12 or not isinstance(att, dict):
+                        break
+                    tool = str(att.get("tool") or "").strip()
+                    arg = str(att.get("arg") or "").strip()
+                    if not tool and not arg:
+                        continue
+                    verdict = "成功" if att.get("ok") else (str(att.get("error") or "失败")[:80])
+                    parts.append(f"  · 已试 {tool} {arg}".rstrip() + f" → {verdict}")
+                    shown_tried += 1
             parts.append(
                 "上面这些路径要么已经走死、要么已被证明只有理论可能；"
                 "除非你有答案里没写的新证据（新凭证/新响应/新版本差异），否则不要重复。"

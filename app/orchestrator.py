@@ -29,7 +29,7 @@ from app.agents import prefilter
 from app.agents import site_collab
 from app.agents import target_cluster
 from app.agents import auth_bootstrap
-from app.agents.deepen import deepen_cap_for  # 任务级深挖上限（人工+AI+lead 合计，防死循环）
+from app.agents.deepen import deepen_cap_for, summarize_attempts  # 任务级深挖上限（人工+AI+lead 合计，防死循环）
 from app.agents.prompts import is_enterprise_src, should_escalate
 from app.agents.reviewer import Reviewer
 from app.agents.worker import Worker
@@ -2829,6 +2829,7 @@ class TaskRunner:
                     "failure_kind": failure_kind,
                     "findings": len(findings),
                     "coverage": len(result.get("reported_coverage") or []),
+                    "attempts": len(result.get("attempts") or []),
                     "error": error_text[:300],
                 },
             ))
@@ -3011,6 +3012,9 @@ class TaskRunner:
                             "directive": str(_prev_dctx.get("directive") or "")[:600],
                             "result": "未打穿",
                             "coverage": int(_prev_dctx.get("coverage_count") or 0),
+                            # 这一轮实际试过的工具调用（含失败原因），下一轮 prompt 会回放，
+                            # 避免 agent 重走「试过且走不通」的同一条路。
+                            "tried": summarize_attempts(result.get("attempts")),
                         })
                     _history = _history[-6:]
                     tgt.deepen_context = {

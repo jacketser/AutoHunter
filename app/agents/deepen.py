@@ -15,6 +15,33 @@ DEEPEN_CAP_MAX = 10
 DEEPEN_CAP = DEEPEN_CAP_DEFAULT  # 兼容旧引用
 
 
+def summarize_attempts(attempts: object, limit: int = 6) -> list[dict]:
+    """把 worker 回报的 attempts 压成可回放的台账（每轮最多 limit 条）。
+
+    只保留工具名/参数摘要/成功与否/报错；空调用（finish 等）已在上游过滤。
+    """
+    if not isinstance(attempts, list):
+        return []
+    out: list[dict] = []
+    for item in attempts:
+        if not isinstance(item, dict):
+            continue
+        tool = str(item.get("tool") or "").strip()
+        arg = str(item.get("arg") or "").strip()
+        if not tool and not arg:
+            continue
+        record = {
+            "tool": tool[:40],
+            "arg": arg[:160],
+            "ok": bool(item.get("ok")),
+        }
+        err = str(item.get("error") or "").strip()
+        if err:
+            record["error"] = err[:120]
+        out.append(record)
+    return out[-limit:]
+
+
 def clamp_deepen_cap(value: object, default: int = DEEPEN_CAP_DEFAULT) -> int:
     """任务/设置里的深挖次数：0=关闭自动/人工深挖回炉，最大 10。"""
     try:
@@ -53,6 +80,17 @@ def apply_deepen(session, finding: Finding, tgt: Target | None, directive: str,
     finding.status = "superseded"
     if finding.dedup_key:
         finding.dedup_key = f"{finding.dedup_key}:sup:{finding.id[:8]}"
+    # 保留跨轮台账：上一轮试过什么、卡在哪，下一轮 worker 直接读，避免原地重走。
+    prev = dict(tgt.deepen_context or {})
+    history = list(prev.get("history") or [])
+    if prev.get("directive"):
+        history.append({
+            "n": int(prev.get("round") or len(history) + 1),
+            "directive": str(prev.get("directive") or "")[:600],
+            "result": "未打穿",
+            "coverage": int(prev.get("coverage_count") or 0),
+        })
+    history = history[-6:]
     tgt.deepen_context = {
         "directive": directive,
         "vuln_type": finding.vuln_type,
@@ -60,6 +98,9 @@ def apply_deepen(session, finding: Finding, tgt: Target | None, directive: str,
         "original_summary": (finding.description or "")[:1000],
         "from_finding_id": finding.id,
         "source": source,
+        "round": tgt.deepen_count + 1,
+        "coverage_count": 0,
+        "history": history,
     }
     tgt.deepen_count += 1
     tgt.status = "queued"
