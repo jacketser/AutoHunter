@@ -470,7 +470,7 @@ watch(hasRunning, () => syncPoller());
         <div class="del-actions">
           <button class="mini-action" type="button" :disabled="ofModal.running" @click="closeOneForAll">关闭</button>
           <button class="mini-action" type="button" :disabled="ofModal.running" @click="runOneForAll">
-            {{ ofModal.running ? "收集中…（约 3–5 分钟）" : "开始收集" }}
+            {{ ofModal.running ? "收集中…（不爆破约 2 分钟，爆破约 8–10 分钟）" : "开始收集" }}
           </button>
         </div>
       </div>
