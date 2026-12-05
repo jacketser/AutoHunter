@@ -33,6 +33,24 @@ const ASSISTANT_PRESETS = [
 const SEVS = ["严重", "高危", "中危", "低危"];
 const isEnterprise = computed(() => props.srcType === "enterprise");
 
+// 自动取证：详情接口返回 findings.auto_proof，机械验证的结论与逐项检查。
+const proofOpen = ref(false);
+const autoProof = computed(() => f.value?.auto_proof || null);
+const PROOF_LABEL = {
+  confirmed: "🛡 机械已确认", likely: "◐ 重放通过", failed: "✕ 现场未复现", skipped: "— 取证跳过",
+};
+const PROOF_CHECK_NAMES = {
+  replay: "原样重放", auth_diff: "匿名差分", reflection: "XSS 反射",
+  ssrf_oob: "SSRF 带外", sqlmap: "sqlmap 注入",
+};
+const proofLabel = computed(() => PROOF_LABEL[autoProof.value?.verdict] || "未取证");
+const proofTone = computed(() => autoProof.value?.verdict || "none");
+function proofCheckName(name) { return PROOF_CHECK_NAMES[name] || name; }
+function proofCheckTone(c) {
+  if (!c.ok) return c.skipped ? "skip" : "bad";
+  return (c.same_content || c.in_live || c.hit || c.vulnerable) ? "ok" : "info";
+}
+
 watch(() => props.findingId, async (id) => {
   if (!id) { f.value = null; return; }
   // 先拿不含归属解析的版本：归属要走 DNS + ip138（0.45s 限流），会让抽屉空等 2 秒以上。
@@ -368,6 +386,26 @@ async function askAssistant(preset = "") {
           <div><span>信度</span><b>{{ confidenceText }}</b></div>
           <div><span>复现步骤</span><b>{{ stepCount }}</b></div>
           <div><span>攻击链路</span><b>{{ chainCount }}</b></div>
+        </section>
+
+        <section v-if="autoProof" class="report-proof" :class="proofTone">
+          <div class="rp-head">
+            <span class="rp-badge">{{ proofLabel }}</span>
+            <small>
+              {{ autoProof.category || "通用" }} · {{ (autoProof.checks || []).length }} 项检查
+              <template v-if="autoProof.duration_ms"> · {{ (autoProof.duration_ms / 1000).toFixed(1) }}s</template>
+            </small>
+            <button class="rp-toggle" type="button" @click="proofOpen = !proofOpen">
+              {{ proofOpen ? "收起" : "查看明细" }}
+            </button>
+          </div>
+          <div v-if="autoProof.error" class="rp-error">{{ autoProof.error }}</div>
+          <ul v-if="proofOpen" class="rp-checks">
+            <li v-for="(c, i) in autoProof.checks" :key="i" :class="proofCheckTone(c)">
+              <b>{{ proofCheckName(c.name) }}</b>
+              <span>{{ c.detail || c.error || c.skipped || "—" }}</span>
+            </li>
+          </ul>
         </section>
 
         <article class="markdown-body" v-html="html"></article>

@@ -148,6 +148,7 @@ def _finding_dict(f: Finding, r: Review | None, *, compact: bool = False, slim: 
         "created_at": to_cst_iso(f.created_at),
         "llm_model": getattr(f, "llm_model", "") or "",
         "llm_base_url": getattr(f, "llm_base_url", "") or "",
+        "auto_proof_verdict": (getattr(f, "auto_proof", None) or {}).get("verdict", ""),
         "review": None if not r else {
             "verdict": r.verdict,
             "confidence": r.confidence,

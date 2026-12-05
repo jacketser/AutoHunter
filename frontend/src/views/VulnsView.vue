@@ -99,6 +99,15 @@ function sevMeta(s) {
   return SEV_META[(s || "").toLowerCase()] || { label: s || "未定级", hue: "ok" };
 }
 
+// 自动取证徽标：列表接口返回 auto_proof_verdict（confirmed/likely/failed/skipped）。
+const PROOF_BADGE = {
+  confirmed: "🛡 已机械确认",
+  likely: "◐ 重放通过",
+  failed: "✕ 未复现",
+  skipped: "取证跳过",
+};
+function proofBadge(v) { return PROOF_BADGE[v] || v; }
+
 function openVuln(row) {
   router.push(`/task/${row.task_id}`);
 }
@@ -290,6 +299,10 @@ onActivated(() => {
         <div class="ir-side">
           <span class="ir-conf" :class="row.submitted ? 'verified' : 'likely'">
             {{ row.submitted ? "✓ 已提交" : "◷ 待提交" }}
+          </span>
+          <span v-if="row.auto_proof_verdict" class="ir-proof" :class="row.auto_proof_verdict"
+                :title="'自动取证：' + proofBadge(row.auto_proof_verdict)">
+            {{ proofBadge(row.auto_proof_verdict) }}
           </span>
           <span class="ir-hit" v-if="row.confidence">{{ row.confidence }}</span>
           <time>{{ fmtLocalTime(row.user_reviewed_at || row.created_at) }}</time>
