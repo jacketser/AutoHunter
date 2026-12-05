@@ -251,6 +251,9 @@ flowchart LR
 | 🏫 **归属证明** | 按 IP/域名查 [ip138](https://www.ip138.com/)（标记/运营商/ASN 归属地），自动填报告归属单位与证明 + EduSRC 提交 JSON |
 | 💥 **通杀分析** | 出洞后按任务所选测绘引擎圈定同款系统，实打多个站点验证能否一打一片 |
 | 🧠 **情报沉淀复用** | 验证过的凭证/端点/指纹入全局情报库，后续 Worker 直接复用 |
+| 🧩 **供应商预设** | 内置 11 家常用网关，一键填好地址、协议与常用模型，不用手抄 `base_url` |
+| ⚙️ **端点级限流 + 429 自适应** | 每个端点单独配并发/速率；撞 429 自动减半、成功再逐步加回，不让限流把任务饿死 |
+| 🔁 **深挖不重走死路** | 每轮记录试过的请求与结果并回放到下一轮，连续无新证据自动收敛 |
 | 🛡️ **内置 WAF + 鉴权** | 应用层 WAF 默认开启，多角色访问令牌（全权/只读/观摩） |
 | 💾 **数据库备份** | 设置页一键下载/恢复 SQLite（在线一致快照），可选打包工作目录，服务器定时留快照 |
 
@@ -395,7 +398,7 @@ body="管理" && org="China Education and Research Network Center"
 > [!IMPORTANT]
 > **务必收窄授权范围**：只搜你有权限测试的资产。`org` / `domain` / `cert` 是最有效的归属过滤手段。
 
-展开「高级」还可**按任务单独覆盖**：模型 `base_url`/`api_key`/模型名、FOFA key、FOFA 最大页数、Worker 并发数。不填就继承「设置」页全局默认。
+展开「高级」还可**按任务单独覆盖**：模型 `base_url`/`api_key`/模型名、该端点的限流参数（`max_inflight` / `rate_per_minute`）、FOFA key、FOFA 最大页数、Worker 并发数。不填就继承「设置」页全局默认。
 
 ---
 
@@ -417,6 +420,34 @@ body="管理" && org="China Education and Research Network Center"
 
 > 其余参数（Worker 预算、并发、超时、WAF 等）都有合理默认，见 `.env.example` 注释按需微调。
 > 也支持**不填 `.env`、直接在控制台「设置」页填 LLM/FOFA Key**——存进数据库，优先级高于 `.env`。
+
+### LLM 供应商预设、端点池与限流
+
+**供应商预设**：新建/编辑任务的端点池、系统配置的「单端点」与「端点池」、新建任务的单端点、设置页的端点编辑器，都有「供应商预设」下拉，选中即自动填好 `base_url`、协议与常用模型。内置 11 家：OpenCode Zen（按量）、OpenCode Go（订阅）、Command Code、OpenAI、DeepSeek、Moonshot/Kimi、智谱 GLM、阿里云百炼、火山方舟、硅基流动、OpenRouter。预设**不覆盖 Key**；手动改过地址会自动回到「自定义」。
+
+**多端点**：`LLM_PROVIDER_MODE=pool` + `LLM_PROVIDERS_JSON` 可配多个端点，按健康度与权重轮询、失败自动切换。
+
+**限流按端点配**：不同网关卡的东西不一样——有的卡并发（如周卡 6 路），有的卡每分钟次数（如 15/30 次）。三个字段都可选，**0 或不写就继承全局**：
+
+| 字段 | 含义 | 适用 |
+|---|---|---|
+| `max_inflight` | 同时最多几个在途请求 | 卡并发的网关（上限 6 → 设 5） |
+| `rate_per_minute` | 每分钟最多几次请求 | 卡次数的网关（上限 15 → 设 12） |
+| `rate_per_second` | 每秒几次（与上者二选一，分钟优先） | 卡速率的网关 |
+
+```dotenv
+LLM_PROVIDERS_JSON=[
+  {"base_url":"https://a/v1","api_key":"sk-a","model":"m","max_inflight":5},
+  {"base_url":"https://b/v1","api_key":"sk-b","model":"m","rate_per_minute":12}
+]
+```
+
+全局兜底：`LLM_MAX_INFLIGHT`（默认 8）、`LLM_RATE_PER_SECOND`（默认 3）、`LLM_RATE_PER_MINUTE`（默认 0，配了分钟就按分钟）。
+
+**429 自适应**：不用先查清网关规则也能用——命中 429 时该端点的有效并发与速率自动**减半**（下限 `LLM_ADAPT_MIN_FACTOR=0.2`），之后连续成功 8 次再上调 0.1，直到恢复。同时 429 不再触发 300 秒长冷却，而是按上游 `retry_after`（封顶 120 秒）短冷却，避免一次限流把整个端点饿死几分钟。
+
+> 小提示：如果网关报的是「并发超限」而不是「频率超限」，光调速率没用，要配 `max_inflight`。日志里的 429 报文会直接写明是哪一种。
+
 
 ---
 
@@ -482,6 +513,7 @@ hunt.example.com {
 > **访问控制**：公网部署**务必设 `AUTOHUNTER_API_TOKEN`**，否则控制台和挖洞能力对全网裸奔。内置 WAF 默认开启，但令牌是第一道门。
 
 - **成本控制**：Worker 靠 LLM 驱动，目标越多 token 越贵。用 `.env` 的 `WORKER_MAX_ROUNDS` / `*_BUDGET_CAP` 收紧预算，或降低并发。
+- **LLM 限流**：网关 429 分「并发超限」和「频率超限」两类，配错参数没用——并发型调 `max_inflight`，次数型调 `rate_per_minute`；分不清就留空，让 429 自适应撞两次自己收敛。日志里的 429 报文会直接写明是哪一类。
 - **资源**：默认按 CPU/内存自动定 Worker 并发（约 1C1G→3，2C4G→8，大机器顶 32），Docker 会读 cgroup 限额。复制 `.env.example` 不必再填线程池。要强制用 `AUTOHUNTER_WORKER_MAX_CONCURRENCY`；每个 Worker 会跑真实工具子进程，小机器把任务并发也调低。
 - **网络**：服务器需能访问 LLM API 和目标网络；走代理要给 Docker/容器配好出网。
 - **重启恢复**：`AUTOHUNTER_RESTORE_ON_STARTUP=1` 时重启自动续跑之前 running 的任务；受限机器设 `0` 只起 Web/API。
