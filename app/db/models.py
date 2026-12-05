@@ -156,6 +156,8 @@ class Finding(Base):
     # 报告助手对话历史：[{role:'user'|'assistant', content:'...'}]，按 finding 持久化
     assistant_messages: Mapped[list] = mapped_column(JSON, default=list)
     self_check: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 自动取证结果（复审前由 auto_proof 跑：重放/匿名差分/反射/OOB/sqlmap）
+    auto_proof: Mapped[dict] = mapped_column(JSON, default=dict)
     dedup_key: Mapped[str] = mapped_column(String(128), default="", index=True)  # 漏洞级去重
     # 端点池归因：submit 当时实际打出该洞的模型（单端点模式也会记录）
     llm_model: Mapped[str] = mapped_column(String(200), default="")

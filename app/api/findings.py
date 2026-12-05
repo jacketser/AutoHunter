@@ -178,6 +178,7 @@ def _finding_dict(f: Finding, r: Review | None, *, compact: bool = False, slim: 
         # 「AI 未采纳」列表要显示「AI 理由」，而正文类重字段（description/evidence/poc/
         # raw_request/raw_response/kill_chain/reviewer_notes 等）在列表里一个都不渲染。
         # 实测这些字段占 412KB/630KB 载荷的九成以上。
+        item["auto_proof_verdict"] = (getattr(f, "auto_proof", None) or {}).get("verdict", "")
         if slim and r is not None:
             item["review"]["ignore_reasons"] = r.ignore_reasons or []
         return item
@@ -188,6 +189,7 @@ def _finding_dict(f: Finding, r: Review | None, *, compact: bool = False, slim: 
         "raw_request": f.raw_request,
         "raw_response": f.raw_response,
         "evidence": f.evidence,
+        "auto_proof": getattr(f, "auto_proof", None) or {},
         "affected_scope": f.affected_scope,
         "kill_chain": f.kill_chain or [],
         "assistant_messages": _sanitize_assistant_messages(f.assistant_messages)

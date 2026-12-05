@@ -345,7 +345,8 @@ class Reviewer:
     def _emit(self, kind: str, **data: Any) -> None:
         self.on_event(kind, data)
 
-    def review(self, finding: Finding) -> Review:
+    def review(self, finding: Finding, auto_proof: Optional[dict] = None) -> Review:
+        self._auto_proof = auto_proof or {}
         self._emit("review_start", title=finding.title)
 
         # 阶段①②：把 Finding 全文喂给 LLM 审核
@@ -363,6 +364,9 @@ class Reviewer:
         elif _maybe_deepen_ignored(finding, review, self.src_type):
             self._emit("review_auto_deepen", title=finding.title, directive=review.deepen_directive)
 
+        # 自动取证结论：机械确认的直接置 reproduced，现场没复现的降可信度。
+        self._apply_auto_proof(review, finding)
+
         # 阶段③：仅 accepted 且 严重/高危 才触发复现验证。
         # 写/删 PoC 禁止现场复放：URL 含 delete 不是破坏性 SQL，复放既不安全
         # 也会把已取证的高危洞误降成 deepen，最后埋进「AI 未采纳」。
@@ -370,6 +374,7 @@ class Reviewer:
             self.enable_reproduce
             and review.verdict == ReviewVerdict.accepted
             and review.severity_final in _HIGH_VALUE
+            and not review.reproduced
         ):
             skip_replay, skip_why = should_skip_live_replay(finding, finding.poc)
             if skip_replay:
@@ -424,6 +429,35 @@ class Reviewer:
         )
         return review
 
+    def _proof_text(self) -> str:
+        proof = getattr(self, "_auto_proof", None) or {}
+        if not proof:
+            return ""
+        try:
+            from app.agents.auto_proof import proof_brief
+            return proof_brief(proof)
+        except Exception:
+            return ""
+
+    def _apply_auto_proof(self, review: Review, finding: Finding) -> None:
+        """机械取证结论参与判定：确认→reproduced；现场失败→降可信度。"""
+        proof = getattr(self, "_auto_proof", None) or {}
+        verdict = str(proof.get("verdict") or "")
+        if not verdict:
+            return
+        brief = self._proof_text()
+        if brief:
+            review.reviewer_notes = (review.reviewer_notes or "") + f"\n[自动取证] {brief}"
+        if verdict == "confirmed" and review.verdict == ReviewVerdict.accepted:
+            review.reproduced = True
+            review.confidence = Confidence.confirmed
+            self._emit("auto_proof_confirmed", title=finding.title,
+                       checks=len(proof.get("checks") or []))
+        elif verdict == "failed":
+            if review.confidence == Confidence.confirmed:
+                review.confidence = Confidence.likely
+            self._emit("auto_proof_failed", title=finding.title)
+
     def _llm_review(self, finding: Finding) -> Optional[Review]:
         finding_text = json.dumps(_review_finding_payload(finding), ensure_ascii=False, separators=(",", ":"))
         mode_name = "企业 SRC" if self.src_type == "enterprise" else "EduSRC"
@@ -432,6 +466,8 @@ class Reviewer:
             {"role": "user", "content": _REVIEW_STATIC_PREFIX},
             {"role": "user", "content": (
                 f"按 {mode_name} 标准审核并调用 submit_review：\n```json\n{finding_text}\n```"
+                + (("\n\n【系统自动取证结果（已实际执行，不是推测；判定时以此为准）】\n"
+                    + self._proof_text()) if self._proof_text() else "")
             )},
         ]
         forced_tool_choice = True

@@ -3393,9 +3393,40 @@ class TaskRunner:
                 loop,
             )
 
+        # ---- 自动取证：复审前先跑确定性验证（重放/匿名差分/反射/OOB/sqlmap）----
+        # 结果落 findings.auto_proof，并作为判定依据喂给复审；失败不影响正常审核。
+        proof = dict(f.auto_proof or {})
+        if not proof:
+            finding_payload = {
+                "vuln_type": f.vuln_type, "title": f.title, "target_url": f.target_url,
+                "raw_request": f.raw_request, "raw_response": f.raw_response,
+                "poc": f.poc, "description": f.description, "evidence": f.evidence or {},
+            }
+
+            def do_proof() -> dict:
+                from app.agents.auto_proof import run_auto_proof
+                return run_auto_proof(finding_payload)
+
+            try:
+                proof = await loop.run_in_executor(AGENT_EXECUTOR, do_proof)
+            except Exception as exc:
+                proof = {"verdict": "skipped", "error": f"{type(exc).__name__}: {exc}"[:300]}
+            try:
+                async with SessionLocal() as proof_session:
+                    record = await proof_session.get(Finding, finding_id)
+                    if record:
+                        record.auto_proof = proof
+                        await proof_session.commit()
+            except Exception:
+                pass
+            emit("auto_proof_done", {
+                "verdict": proof.get("verdict", "skipped"),
+                "checks": len(proof.get("checks") or []),
+            })
+
         def do_review() -> dict:
             reviewer = Reviewer(llm=llm, on_event=emit, src_type=src_type, src_rules=src_rules)
-            return reviewer.review(finding_schema).model_dump(mode="json")
+            return reviewer.review(finding_schema, auto_proof=proof).model_dump(mode="json")
 
         review_sem = agent_semaphore("review")
         await review_sem.acquire()
