@@ -41,6 +41,8 @@ class FakeBox:
 class FakeExecutor:
     def __init__(self, fail_second: bool = False) -> None:
         self.calls: list[dict] = []
+        self.sets: list[dict] = []
+        self.compares: list[dict] = []
         self.fail_second = fail_second
 
     def register_account(self, **kwargs):
@@ -48,6 +50,14 @@ class FakeExecutor:
         if self.fail_second and len(self.calls) == 2:
             return {"ok": False, "error": "验证码错误"}
         return {"ok": True, "identity": kwargs["identity"], "account_id": f"id-{kwargs['identity']}"}
+
+    def identity_set(self, name=None, **kwargs):
+        self.sets.append({"name": name, **kwargs})
+        return {"ok": True, "name": name}
+
+    def compare_as(self, **kwargs):
+        self.compares.append(kwargs)
+        return {"ok": True, "diff": "b 能读 c 的对象"}
 
 
 def make_worker(executor) -> Worker:
@@ -87,7 +97,8 @@ class RegisterTwoTests(unittest.TestCase):
     def test_registers_two_accounts_with_placeholders(self) -> None:
         executor = FakeExecutor()
         worker = make_worker(executor)
-        with patch("app.tools.tempmail.TempMailbox", FakeBox):
+        with patch("app.tools.tempmail.TempMailbox", FakeBox), \
+             patch("app.accounts_ledger.list_active", return_value=[]):
             result = worker._register_two_accounts({
                 "url": "https://target.test/register",
                 "data": "username={username}&email={email}&password=P@ssw0rd!",
@@ -104,10 +115,45 @@ class RegisterTwoTests(unittest.TestCase):
         self.assertEqual(first["contact"], "src_test1@mail.test")
         self.assertIn("compare_as", result["guidance"])
 
+    def test_reuses_ledger_accounts_before_registering(self) -> None:
+        executor = FakeExecutor()
+        worker = make_worker(executor)
+        ledger = [
+            {"id": "acc-1", "account_name": "SRC_TEST_b", "identity_slot": "b",
+             "cookie": "SESSION=abc", "token": "", "contact": "b@x.test"},
+            {"id": "acc-2", "account_name": "SRC_TEST_c", "identity_slot": "c",
+             "cookie": "", "token": "Bearer t", "contact": "c@x.test"},
+        ]
+        with patch("app.tools.tempmail.TempMailbox", FakeBox), \
+             patch("app.accounts_ledger.list_active", return_value=ledger):
+            result = worker._register_two_accounts({"url": "https://target.test/register"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(executor.calls, [])  # 全复用，不重复注册
+        self.assertEqual(len(result["accounts"]), 2)
+        self.assertTrue(all(item["reused"] for item in result["accounts"]))
+        self.assertEqual(executor.sets[0]["cookies"], {"SESSION": "abc"})
+        self.assertEqual(executor.sets[1]["headers"], {"Authorization": "Bearer t"})
+
+    def test_compare_url_runs_diff_after_register(self) -> None:
+        executor = FakeExecutor()
+        worker = make_worker(executor)
+        with patch("app.tools.tempmail.TempMailbox", FakeBox), \
+             patch("app.accounts_ledger.list_active", return_value=[]):
+            result = worker._register_two_accounts({
+                "url": "https://target.test/register",
+                "compare_url": "https://target.test/api/orders/1",
+                "compare_method": "GET",
+            })
+        self.assertTrue(result["ok"])
+        self.assertIn("compare", result)
+        self.assertEqual(executor.compares[0]["identities"], ["b", "c"])
+        self.assertEqual(executor.compares[0]["url"], "https://target.test/api/orders/1")
+
     def test_second_failure_returns_partial(self) -> None:
         executor = FakeExecutor(fail_second=True)
         worker = make_worker(executor)
-        with patch("app.tools.tempmail.TempMailbox", FakeBox):
+        with patch("app.tools.tempmail.TempMailbox", FakeBox), \
+             patch("app.accounts_ledger.list_active", return_value=[]):
             result = worker._register_two_accounts({"url": "https://target.test/register"})
         self.assertFalse(result["ok"])
         self.assertEqual(len(result["accounts"]), 2)

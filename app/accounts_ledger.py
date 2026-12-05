@@ -58,6 +58,23 @@ def find_active(host: str, *, include_deleted: bool = False) -> dict[str, Any] |
         return None
 
 
+def list_active(host: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    """列出该站点的可用测试账号（越权差分需要两个，能复用就别重复注册）。"""
+    host = (host or "").strip().lower()
+    if not host:
+        return []
+    try:
+        with _conn() as conn:
+            rows = conn.execute(
+                "select * from account_registrations where lower(host)=? and status='active' "
+                "order by created_at desc limit ?",
+                (host, max(1, min(int(limit), 20))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+
+
 def record(
     *,
     task_id: str = "",

@@ -1842,11 +1842,14 @@ class Worker:
         }
 
     def _register_two_accounts(self, args: dict) -> dict:
-        """自动注册两个测试账号（b/c），用于越权差分；邮箱用临时邮箱。
+        """确保当前站点有两个可用身份（先复用台账，缺的再注册），可选直接做越权差分。
 
-        data / json_body 里的 ``{email}`` 与 ``{username}`` 会被替换成实际值，
-        这样同一份表单模板能适配不同站点。
+        注册不是目的，凑出两个可登录身份做 compare_as 才是：
+        - 台账里已有 active 账号（cookie/token 可用）先复用，避免重复注册触发风控；
+        - 不足两个才用临时邮箱注册（data/json_body 支持 {email} / {username}）；
+        - 传了 compare_url 时，注册完立刻用这两个身份对比同一接口。
         """
+        from app import accounts_ledger
         from app.tools.tempmail import TempMailError, TempMailbox
 
         url = str(args.get("url") or "").strip()
@@ -1861,17 +1864,54 @@ class Worker:
         while len(labels) < 2:
             labels.append("c" if labels else "b")
 
+        host = (urlparse(url).hostname or "").lower()
         accounts: list[dict] = []
+        used_slots: set[str] = set()
+
+        # 1) 先复用台账里已有的可用账号（有 cookie 或 token）
+        for row in (accounts_ledger.list_active(host, limit=5) if host else []):
+            if len(accounts) >= 2:
+                break
+            cookie_text = str(row.get("cookie") or "")
+            token_text = str(row.get("token") or "")
+            if not cookie_text and not token_text:
+                continue
+            slot = str(row.get("identity_slot") or "").strip() or labels[len(accounts)]
+            while slot in used_slots:
+                slot = f"{slot}_2"
+            cookies = self._parse_cookie_text(cookie_text)
+            registered = self.executor.identity_set(
+                slot,
+                cookies=cookies or None,
+                headers={"Authorization": token_text} if token_text else None,
+                activate=False,
+            )
+            if not registered.get("ok"):
+                continue
+            used_slots.add(slot)
+            accounts.append({
+                "identity": slot,
+                "username": str(row.get("account_name") or ""),
+                "email": str(row.get("contact") or ""),
+                "ok": True,
+                "reused": True,
+                "account_id": str(row.get("id") or ""),
+            })
+
+        # 2) 不足两个再注册（同站多账号是越权差分的正常需要）
         boxes = getattr(self, "_mailboxes", None)
         if boxes is None:
             boxes = self._mailboxes = {}
-        for index, label in enumerate(labels):
+        for label in labels:
+            if len(accounts) >= 2:
+                break
+            if label in used_slots:
+                continue
             try:
                 box = TempMailbox()
                 info = box.create(prefix=prefix)
             except TempMailError as exc:
-                return {"ok": False, "error": f"第 {index + 1} 个邮箱创建失败：{exc}"[:300],
-                        "accounts": accounts}
+                return {"ok": False, "error": f"邮箱创建失败：{exc}"[:300], "accounts": accounts}
             boxes[info["address"]] = box
             username = f"{prefix}_{label}_{int(time.time())}"
             mapping = {"{email}": info["address"], "{username}": username}
@@ -1889,11 +1929,13 @@ class Worker:
                 privilege=str(args.get("privilege") or "user"),
                 allow_duplicate=True,
             )
+            used_slots.add(label)
             accounts.append({
                 "identity": label,
                 "username": username,
                 "email": info["address"],
                 "ok": bool(result.get("ok")),
+                "reused": False,
                 "account_id": result.get("account_id", ""),
                 "status": result.get("status"),
                 "error": result.get("error", ""),
@@ -1905,15 +1947,47 @@ class Worker:
                     "error": f"注册 {label} 失败：{str(result.get('error') or '')[:200]}",
                     "guidance": "确认注册字段名与占位符；有的站点密码要满足复杂度，或需要验证码。",
                 }
-        return {
+
+        if len(accounts) < 2:
+            return {
+                "ok": False,
+                "accounts": accounts,
+                "error": f"只凑到 {len(accounts)} 个可用身份，至少需要 2 个才能做越权差分",
+            }
+
+        result = {
             "ok": True,
             "accounts": accounts,
             "guidance": (
-                f"两个账号已注册并登记为身份 {labels[0]}/{labels[1]}；"
-                "如注册后需要邮箱验证，用 temp_email_poll 取验证码/链接完成激活；"
-                f"然后 compare_as(url, [\"a\", \"{labels[0]}\"]) 对比同一接口，验证越权。"
+                f"已确保两个可用身份 {accounts[0]['identity']}/{accounts[1]['identity']}；"
+                "如注册账号需要邮箱验证，先用 temp_email_poll 取验证码/激活链接；"
+                "再 compare_as(同一接口, 这两个身份) 对比响应差异。"
             ),
         }
+
+        # 3) 传了 compare_url 就直接跑差分，闭环到「越权证据」
+        compare_url = str(args.get("compare_url") or "").strip()
+        if compare_url:
+            pair = [accounts[0]["identity"], accounts[1]["identity"]]
+            result["compare"] = self.executor.compare_as(
+                url=compare_url,
+                identities=pair,
+                method=str(args.get("compare_method") or "GET"),
+                follow_redirects=args.get("compare_follow_redirects", False) is True,
+            )
+            result["guidance"] += " 已附带 compare 结果；差异是越权线索，还要确认拿到的是对方对象。"
+        return result
+
+    @staticmethod
+    def _parse_cookie_text(text: str) -> dict[str, str]:
+        cookies: dict[str, str] = {}
+        for part in str(text or "").split(";"):
+            part = part.strip()
+            if "=" in part:
+                key, value = part.split("=", 1)
+                if key.strip():
+                    cookies[key.strip()] = value.strip()
+        return cookies
 
     @staticmethod
     def _fill_placeholders(value: Any, mapping: dict[str, str]) -> Any:

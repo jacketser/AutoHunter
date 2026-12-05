@@ -506,7 +506,7 @@ SESSION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "register_two_accounts",
-            "description": "自动注册两个测试账号（默认身份 b/c），邮箱用临时邮箱，完成后自动登记身份与测试账号台账。data/json_body 里用 {email} 和 {username} 占位符，会被替换成实际值。用于越权/IDOR 双账号差分：先注册，再 compare_as 同一接口。",
+            "description": "确保站点有两个可用测试账号（默认身份 b/c）用于越权差分：台账里已有可用账号先复用，不足才用临时邮箱注册。data/json_body 里用 {email} 和 {username} 占位符。传 compare_url 时注册完立刻对比该接口，直接产出越权差异。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -519,6 +519,8 @@ SESSION_TOOL_SCHEMAS = [
                     "account_prefix": {"type": "string", "description": "账号名前缀，默认 SRC_TEST", "default": "SRC_TEST"},
                     "privilege": {"type": "string", "description": "注册出来的账号权限，通常 user", "default": "user"},
                     "usage": {"type": "string", "description": "用途说明，如「越权差分第二账号」"},
+                    "compare_url": {"type": "string", "description": "可选：兜底后立刻用这两个身份对比这个接口（填同一个对象的 URL，用于 IDOR）"},
+                    "compare_method": {"type": "string", "default": "GET", "description": "compare_url 的请求方法"},
                 },
                 "required": ["url"],
             },
