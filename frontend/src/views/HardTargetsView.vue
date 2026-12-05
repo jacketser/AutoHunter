@@ -185,6 +185,31 @@ async function requeueByCondition(mode) {
   }
 }
 
+// 解冻「同款簇跳过」的目标：先预演，再执行
+async function requeueClusterSkipped() {
+  if (!writable.value || requeueing.value) return;
+  requeueing.value = true;
+  try {
+    const preview = await api.hardTargetsRequeueCluster({ dry_run: true });
+    const n = preview?.eligible ?? 0;
+    if (!n) {
+      toast(`没有可解冻的目标（候选 ${preview?.candidates ?? 0} 个，簇仍冷却或已满）`);
+      return;
+    }
+    const detail =
+      `候选 ${preview.candidates}，可解冻 ${n}；` +
+      `因簇仍冷却 ${preview.blocked_deadish ?? 0}，因簇已满 ${preview.blocked_pending ?? 0}`;
+    if (!confirm(`解冻同款簇跳过的目标？\n\n${detail}\n\n放回队列后会被重新派发。确认执行？`)) return;
+    const res = await api.hardTargetsRequeueCluster({ dry_run: false });
+    toast(`已解冻 ${res?.requeued ?? 0} 个目标`);
+    await load();
+  } catch (e) {
+    alert(`解冻失败：${e?.message || e}`);
+  } finally {
+    requeueing.value = false;
+  }
+}
+
 // 批量置顶/取消置顶：确认对话框显示选中数量，加载中禁用按钮。
 async function batchTop(isTop) {
   if (!writable.value || batchToggling.value) return;
@@ -277,6 +302,9 @@ onActivated(() => {
       </button>
       <button type="button" class="btn-requeue ghost" @click="requeueByCondition('all')" :disabled="requeueing">
         按当前筛选条件回捞
+      </button>
+      <button type="button" class="btn-requeue ghost" @click="requeueClusterSkipped" :disabled="requeueing">
+        解冻同款簇跳过
       </button>
       <label class="rb-limit">
         最多

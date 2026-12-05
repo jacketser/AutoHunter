@@ -19,6 +19,7 @@ from app.api.dto import (
     UpdateTaskRequest,
 )
 from app.agents import site_collab
+from app.agents import target_cluster
 from app.agents.manual_targets import clean_manual_target_list
 from app.agents.prompts import normalize_src_type
 from app.db.models import Finding, Killsweep, Review, Target, Task, TaskEvent, to_cst_iso
@@ -762,6 +763,17 @@ class HardTargetRequeueRequest(BaseModel):
     dry_run: bool = False                # 只统计命中数，不改数据（批量前的预演）
 
 
+class ClusterRequeueRequest(BaseModel):
+    """解冻「同款簇跳过」目标：只放簇现状允许的那些。"""
+    task_id: Optional[str] = None
+    threshold: Optional[int] = None      # deadish 阈值，默认 CLUSTER_DEAD_THRESHOLD(3)
+    pending_limit: Optional[int] = None  # 簇内待派发上限，默认 CLUSTER_PENDING_LIMIT(3)
+    limit: int = 2000                    # 一次最多放多少条
+    boost: float = 0.0                   # 解冻后优先级加分（默认不加，按分数排）
+    include_error_pages: bool = False    # 是否连错误页（403/404）一起解冻，默认否
+    dry_run: bool = True                 # 默认只预演
+
+
 def _reset_target_for_requeue(tgt, boost: float = 50.0) -> str:
     """把死目标复位成可重挖状态，返回原始死因（用于审计）。
 
@@ -839,6 +851,88 @@ async def requeue_hard_targets(
         ))
     await session.commit()
     return {"ok": True, **stats, "by_task": by_task}
+
+
+@router.post("/hard-targets/requeue-cluster")
+async def requeue_cluster_skipped(
+    req: ClusterRequeueRequest,
+    session: AsyncSession = Depends(get_session),
+):
+    """解冻因「同款簇冷却 / 待派发上限」被跳过的目标。
+
+    只放簇现状允许的：cooldown 类要求 deadish < 阈值，所有类要求 pending < 上限；
+    每放一个就把该簇 pending +1，避免一次解冻又把簇塞爆。
+    默认 dry_run=True，先看数量与样例再决定是否应用。
+    """
+    stmt = select(Target).where(
+        Target.status == "skipped",
+        Target.verdict.in_(["skip_cluster_cooldown", "skip_cluster_pending"]),
+    )
+    if req.task_id:
+        stmt = stmt.where(Target.task_id == req.task_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    if not rows:
+        return {"ok": True, "dry_run": bool(req.dry_run), "candidates": 0,
+                "eligible": 0, "requeued": 0, "by_task": {}, "sample": []}
+
+    task_ids = {t.task_id for t in rows}
+    all_rows = (await session.execute(
+        select(Target).where(Target.task_id.in_(task_ids))
+    )).scalars().all()
+    by_task: dict[str, list] = {}
+    for item in all_rows:
+        by_task.setdefault(item.task_id, []).append(item)
+
+    picked: list[Target] = []
+    stats = {"candidates": 0, "eligible": 0, "blocked_deadish": 0, "blocked_pending": 0}
+    for tid, group in by_task.items():
+        cands = [t for t in rows if t.task_id == tid]
+        if not cands:
+            continue
+        cands.sort(key=lambda t: float(t.priority_score or 0), reverse=True)
+        chosen, st = target_cluster.plan_cluster_requeue(
+            group, cands, threshold=req.threshold, pending_limit=req.pending_limit,
+            include_error_pages=req.include_error_pages,
+        )
+        picked.extend(chosen)
+        for key in ("candidates", "eligible", "blocked_deadish", "blocked_pending",
+                    "skipped_error_page"):
+            stats[key] += int(st.get(key, 0))
+
+    picked.sort(key=lambda t: float(t.priority_score or 0), reverse=True)
+    cap = max(1, int(req.limit or 2000))
+    truncated = max(0, len(picked) - cap)
+    picked = picked[:cap]
+    stats["requeued"] = len(picked)
+    stats["truncated"] = truncated
+    stats["by_task"] = {}
+    for tgt in picked:
+        stats["by_task"][tgt.task_id] = stats["by_task"].get(tgt.task_id, 0) + 1
+    sample = [
+        {"host": tgt.host, "score": float(tgt.priority_score or 0),
+         "reason": (tgt.dead_reason or "")[:120]}
+        for tgt in picked[:5]
+    ]
+    if req.dry_run:
+        return {"ok": True, "dry_run": True, **stats, "sample": sample}
+
+    for tgt in picked:
+        _reset_target_for_requeue(tgt, req.boost)
+        tgt.prefilter_retry_at = None
+        tgt.prefilter_fail_count = 0
+    await session.commit()
+    for tid, count in stats["by_task"].items():
+        session.add(TaskEvent(
+            task_id=tid,
+            agent="orchestrator",
+            kind="cluster_requeued",
+            level="info",
+            message=f"同款簇解冻：{count} 个目标重新入队",
+            payload={"count": count, "boost": float(req.boost or 0),
+                     "threshold": req.threshold, "pending_limit": req.pending_limit},
+        ))
+    await session.commit()
+    return {"ok": True, "dry_run": False, **stats, "sample": sample}
 
 
 @router.get("/{task_id}/retro")

@@ -1419,14 +1419,9 @@ class TaskRunner:
 
     @staticmethod
     def _is_cluster_deadish(t: Target) -> bool:
-        reason = (t.dead_reason or t.last_error or "").lower()
-        # 注意：skip_cluster_cooldown 不算 deadish。否则「因为冷却被跳过」的目标
-        # 反过来加固冷却，簇一旦冷却就永远解不开（自我锁定）。
-        if t.status != "dead":
-            return False
-        if t.verdict in ("no_vuln", "timeout"):
-            return True
-        return any(marker in reason for marker in ("无可利用", "无果", "自动收敛", "打不穿", "timeout", "超时"))
+        return target_cluster.is_deadish(
+            t.status or "", t.verdict or "", t.dead_reason or t.last_error or ""
+        )
 
     def _spawn_worker(self, task: Task, target: Target) -> None:
         cancel_event = threading.Event()
