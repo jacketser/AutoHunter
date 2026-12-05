@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import json
 import logging
+import random
 import re
 import threading
 import time
@@ -33,6 +34,7 @@ from app.llm.health import (
     snapshot as health_snapshot,
 )
 from app.llm.usage import record_usage
+from app.llm.ratelimit import request_slot
 
 logger = logging.getLogger("autohunter.llm")
 
@@ -50,6 +52,8 @@ _REQUEST_TIMEOUT = float(os.environ.get("LLM_REQUEST_TIMEOUT", "120"))
 _MAX_RETRIES = int(os.environ.get("LLM_MAX_RETRIES", "4"))
 # 端点池：同端点先轻量重试几次再切下一个（避免一次网络毛刺就换模型丢上下文）。
 _POOL_SAME_PROVIDER_RETRIES = int(os.environ.get("LLM_POOL_SAME_PROVIDER_RETRIES", "1"))
+# 上游给出 retry_after（429/503 常见）时按它等，但封顶，避免单个 worker 被挂太久。
+_RETRY_AFTER_CAP = float(os.environ.get("LLM_RETRY_AFTER_CAP_SECONDS", "30"))
 _RR_LOCK = threading.Lock()
 # Smooth weighted round-robin current weights, keyed by pool/rank/provider.
 # The state is intentionally process-local; the production process runs one Uvicorn worker.
@@ -1343,6 +1347,7 @@ class LLMClient:
                     provider.api_key,
                     provider.protocol,
                     kind=getattr(error, "kind", ""),
+                    retry_after=int(getattr(error, "retry_after", 0) or 0),
                 )
                 self._notify_provider_failure(error, state)
                 last_exc = error
@@ -1507,11 +1512,13 @@ class LLMClient:
         for _attempt in range(max_retries + 5):
             try:
                 if self._messages_protocol:
-                    return _finish(self._messages_chat(
-                        messages, tools, active_tool_choice,
-                        kwargs.get("temperature", 0.3), kwargs.get("max_tokens", 4096),
-                    ))
-                resp = self.client.chat.completions.create(**kwargs)
+                    with request_slot(self._current_provider_ref()):
+                        return _finish(self._messages_chat(
+                            messages, tools, active_tool_choice,
+                            kwargs.get("temperature", 0.3), kwargs.get("max_tokens", 4096),
+                        ))
+                with request_slot(self._current_provider_ref()):
+                    resp = self.client.chat.completions.create(**kwargs)
                 self._record_openai_usage(resp)
                 return _finish(_coerce_chat_message(resp))
             except Exception as e:  # 网络/超时/限流/5xx 统一重试
@@ -1593,7 +1600,11 @@ class LLMClient:
                 if retry_count < max_retries:
                     logger.info("LLM chat retry %d/%d (kind=%s, model=%s)",
                                 retry_count + 1, max_retries, kind, self.config.model)
-                    time.sleep(min(2 ** retry_count, 8))  # 1s, 2s, 4s... 封顶 8s
+                    # 上游给了 retry_after 就按它等（封顶 30s），否则指数退避；
+                    # 末尾加 0~1s 抖动，避免多个 worker 同一毫秒一起打过去再次触发限流。
+                    retry_after = float(getattr(last_exc, "retry_after", 0) or 0)
+                    wait_s = min(retry_after, _RETRY_AFTER_CAP) if retry_after > 0 else min(2 ** retry_count, 8)
+                    time.sleep(wait_s + random.uniform(0, 1.0))
                     retry_count += 1
                 else:
                     diag = last_exc.diagnostic() if isinstance(last_exc, LLMError) else str(last_exc)

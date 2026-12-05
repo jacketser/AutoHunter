@@ -21,6 +21,16 @@ _BEHAVIOR_PROBE_SECONDS = max(1, int(os.environ.get("LLM_PROVIDER_BEHAVIOR_PROBE
 _PERMISSION_RETRY_SECONDS = max(
     60, int(os.environ.get("LLM_PROVIDER_PERMISSION_RETRY_SECONDS", "3600"))
 )
+# 限流（429）是「打太快」，不是端点坏了。以前它和 5xx 一样按 300/900/1800/3600
+# 阶梯冷却，5 个 worker 同时撞限流就把整个端点压死 5 分钟，worker 只能判中断。
+# 现在按短冷却处理（默认 20 秒，或上游给的 retry_after），封顶 2 分钟。
+_RATE_LIMIT_COOLDOWN_SECONDS = max(
+    1, int(os.environ.get("LLM_RATE_LIMIT_COOLDOWN_SECONDS", "20"))
+)
+_RATE_LIMIT_COOLDOWN_MAX = max(
+    _RATE_LIMIT_COOLDOWN_SECONDS,
+    int(os.environ.get("LLM_RATE_LIMIT_COOLDOWN_MAX_SECONDS", "120")),
+)
 
 
 def _cooldown_steps() -> list[int]:
@@ -323,6 +333,7 @@ def mark_provider_failed(
     protocol: str = "auto",
     *,
     kind: str = "",
+    retry_after: int = 0,
 ) -> dict[str, Any]:
     ref = provider_ref(base_url, model, api_key, protocol)
     now = _now()
@@ -373,6 +384,31 @@ def mark_provider_failed(
                 row["behavior_probe_until_ts"] = 0
             _refresh_status(row, now)
             return {**row, "transition": "request_rejected"}
+
+        if str(kind or "").strip().lower() == "rate_limit":
+            # 限流只代表「此刻打太快」：按上游 retry_after（没有就用默认短冷却）压一小段，
+            # 不推进 300/900/1800/3600 的冷却阶梯，也不把这次计入传输故障阈值——
+            # 否则 5 个 worker 各撞一次 429，整个端点会被判死 5 分钟，worker 只能中断。
+            row = _HEALTH.setdefault(ref, {})
+            wait = int(retry_after or 0) or _RATE_LIMIT_COOLDOWN_SECONDS
+            wait = max(1, min(wait, _RATE_LIMIT_COOLDOWN_MAX))
+            until = now + timedelta(seconds=wait)
+            row.update({
+                **_base_row(ref, base_url, model, protocol),
+                "transport_status": "cooldown",
+                "last_error": " ".join(str(error or "").split())[:500],
+                "error_kind": "rate_limit",
+                "last_seen": _iso(now),
+                "rate_limit_strikes": int(row.get("rate_limit_strikes") or 0) + 1,
+                "cooldown_seconds": wait,
+                "cooldown_until": _iso(until),
+                "cooldown_until_ts": until.timestamp(),
+                "failed_retry_at_ts": 0,
+                "half_open_inflight": False,
+                "half_open_until_ts": 0,
+            })
+            _refresh_status(row, now)
+            return {**row, "transition": "rate_limited"}
 
         row = _HEALTH.setdefault(ref, {})
         previous_status = _transport_status(row)
