@@ -253,24 +253,14 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "finish",
-            "description": "结束对当前目标的挖掘。所有该挖的都挖完了，或确认无漏洞时调用。",
+            "name": "fingerprint_pocs",
+            "description": "指纹命中已知系统时只跑匹配的 nuclei 模板（致远/通达/泛微/锐捷/Spring/Shiro/Fastjson/Log4j/ThinkPHP/Druid/Nacos/Jenkins/GitLab/Zabbix/Jira/CAS 等），不是泛扫。返回模板命中的线索；命中后必须用 http_request 复现取证再提交。不确定系统时也可以先跑一次看命中。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "verdict": {"type": "string", "enum": ["found", "no_vuln"], "description": "found=至少提交过一个漏洞；no_vuln=确认无漏洞"},
-                    "summary": {"type": "string", "description": "本次挖掘总结：测了哪些面、为什么是这个结论"},
-                    "deepen_lead": {
-                        "type": "string",
-                        "description": (
-                            "可选。仅在你已经突破了某个入口（拿到凭证/token/登录态/可控参数/敏感接口）"
-                            "但本轮没把它打穿成完整漏洞时填写：用一句话给出下一轮该如何顺着这个据点深挖的"
-                            "具体方向（如：用拿到的 token 调 /api/admin/users 验证越权；用泄露的 ak/sk 调 OSS 列桶）。"
-                            "没有可深挖的明确线索就留空。这会触发系统自动再派一轮定向深挖。"
-                        ),
-                    },
+                    "url": {"type": "string", "description": "要检测的 URL，默认当前目标"},
+                    "timeout": {"type": "integer", "description": "nuclei 总超时秒数，默认 150", "default": 150},
                 },
-                "required": ["verdict", "summary"],
             },
         },
     },

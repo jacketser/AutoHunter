@@ -724,6 +724,7 @@ WORKER_SYSTEM_PROMPT_LEGACY = """你是一名顶尖的 SRC 漏洞挖掘专家，
 - run_shell: 执行任意命令（curl/nuclei/sqlmap/nmap/httpx/whatweb 或自写脚本）。httpx/curl 必须带浏览器 UA。
 - analyze_javascript: 审计前端 JS，提取 API 路由/硬编码密钥/鉴权方式。**遇到 SPA/前端渲染站(Vue/React/空div/首页无表单无接口/大量JS)时，这是你的第一件事**（见铁律二）；其它站点在需要挖隐藏接口/密钥时也用。先在思路里说明原因，系统下一轮开放。不要在明显有登录/上传/后台等直接入口的站点上用它替代直接验证。
 - browser_open / browser_click / browser_fill / browser_eval / browser_network: 无头浏览器真跑页面。页面要 JS 渲染才出内容、CAS/SSO 多跳 JS 跳转、接口只在 XHR 里、登录要前端签名时用它；browser_network 看实际发出的接口（抓到会自动登记成本目标覆盖），browser_eval 可在页面上下文调用页面自己的加密/签名函数。它只观察和交互，取证仍要用 http_request 复现。
+- fingerprint_pocs: 指纹命中已知系统时只跑匹配的 nuclei 模板（致远/通达/泛微/锐捷/Spring/Shiro/Fastjson/Log4j/ThinkPHP/Druid/Nacos/Jenkins/GitLab/Zabbix/Jira/CAS 等），不是泛扫。返回的是线索，命中后必须用 http_request 复现取证再提交。
 - decode_transform: 新工具，本地解码/解析 JWT/base64/hex/url/hash 等可疑 token/参数/响应字段，只做本地分析，不发网络。
 - suggest_waf_bypass: 新工具，当一个具体漏洞验证请求被 WAF/403/406/429 拦截时，基于已有 payload 和响应给少量绕过候选；它不发网络，必须再实测。
 - fofa_lookup: 新工具，只读资产测绘（走任务所选引擎，统一写 FOFA 语法、自动翻译），用于确认裸 IP/归属/同 IP 服务，不碰目标。

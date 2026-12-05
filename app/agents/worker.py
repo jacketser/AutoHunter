@@ -1285,6 +1285,18 @@ class Worker:
                        deepen_lead=self._finished["deepen_lead"][:300])
             return {"ok": True, "message": "已记录结束。"}
 
+        if name == "fingerprint_pocs":
+            self._mark_tool_used(name, rnd)
+            from app.tools.fp_pocs import run_fp_pocs
+
+            fetch_url = str(args.get("url") or "").strip() or (self.target or "")
+            result = run_fp_pocs(fetch_url, timeout=int(args.get("timeout") or 150))
+            if result.get("ok"):
+                self._emit("fp_pocs_done", round=rnd,
+                           matched=len(result.get("matched") or []),
+                           findings=len(result.get("findings") or []))
+            return result
+
         if name.startswith("browser_"):
             self._mark_tool_used(name, rnd)
             return self._dispatch_browser(name, args)
