@@ -19,6 +19,13 @@ RUN git clone --depth 1 https://github.com/blechschmidt/massdns.git /tmp/massdns
 # OneForAll：固定版本，避免上游改动把构建搞挂
 RUN git clone --depth 1 https://github.com/shmilylty/OneForAll.git /opt/OneForAll
 WORKDIR /opt/OneForAll
+# 海外服务器访问国内站点慢：降低 HTTP 超时、关掉联网/版本检查，避免单站卡 90 秒
+RUN sed -i \
+        -e 's/^enable_check_network = True/enable_check_network = False/' \
+        -e 's/^enable_check_version = True/enable_check_version = False/' \
+        -e 's/^request_timeout_second = (13, 27)/request_timeout_second = (6, 12)/' \
+        -e 's/^request_thread_count = None/request_thread_count = 100/' \
+        config/setting.py
 RUN pip install -r requirements.txt
 
 # 侧车服务

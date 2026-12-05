@@ -945,7 +945,7 @@ class OneForAllCollectRequest(BaseModel):
     domain: str
     brute: bool = True
     port: str = "small"
-    timeout: int = 900
+    timeout: int = 1200
 
 
 _ONEFORALL_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$")
@@ -980,7 +980,7 @@ async def task_oneforall(
         functools.partial(
             oneforall_lib.collect, domain,
             brute=req.brute, port=(req.port or "small"),
-            timeout=max(60, min(int(req.timeout or 900), 1800)),
+            timeout=max(60, min(int(req.timeout or 1200), 1800)),
         ),
     )
     if not result.get("ok"):
