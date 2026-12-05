@@ -25,6 +25,7 @@ RUN sed -i \
         -e 's/^enable_check_version = True/enable_check_version = False/' \
         -e 's/^request_timeout_second = (13, 27)/request_timeout_second = (6, 12)/' \
         -e 's/^request_thread_count = None/request_thread_count = 100/' \
+        -e 's/^use_china_nameservers = True/use_china_nameservers = False/' \
         config/setting.py
 RUN pip install -r requirements.txt
 
