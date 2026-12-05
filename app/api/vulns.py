@@ -63,6 +63,7 @@ def _vuln_dict(f: Finding, r: Review, task_name: str = "") -> dict:
         "created_at": to_cst_iso(f.created_at),
         "llm_model": getattr(f, "llm_model", "") or "",
         "llm_base_url": getattr(f, "llm_base_url", "") or "",
+        "auto_proof_verdict": (getattr(f, "auto_proof", None) or {}).get("verdict", ""),
         "confidence": r.confidence,
         "score": r.score,
         "effective_severity": r.user_severity or r.severity_final,
