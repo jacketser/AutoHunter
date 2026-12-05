@@ -23,41 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.intel_curator import assess_intel
 from app.db.models import Intel
 
-# ============ 轻量指纹关键词表（纯字符串匹配，无正则） ============
-# 命中规则：把 title/server/body 片段/host 拼成一个小写大串，逐个 in 判断。
-# value 是归一化的「系统指纹标识」，作为 fingerprint/endpoint 类情报的 match_key。
-# 只放高频、好识别、有复用价值的系统，宁缺毋滥（不冗余）。
-_FINGERPRINT_KEYWORDS: list[tuple[tuple[str, ...], str]] = [
-    # 统一身份认证 / SSO
-    (("统一身份认证", "统一认证", "cas/login", "/cas/", "single sign"), "sso_cas"),
-    # 邮件系统
-    (("coremail", "/coremail/",), "mail_coremail"),
-    (("exchange", "owa/auth", "/owa/"), "mail_exchange"),
-    # 常见国产框架/CMS
-    (("若依", "ruoyi", "ry-", "若依管理"), "framework_ruoyi"),
-    (("thinkphp", "think_template", "x-powered-by: thinkphp"), "framework_thinkphp"),
-    (("fastadmin",), "framework_fastadmin"),
-    (("springboot", "whitelabel error page", "/actuator"), "framework_springboot"),
-    (("jeecg", "jeecg-boot", "jeecgboot"), "framework_jeecg"),
-    (("seeyon", "致远", "/seeyon/"), "oa_seeyon"),
-    (("泛微", "weaver", "/weaver/", "ecology"), "oa_weaver"),
-    (("通达", "tongda", "/ispirit/"), "oa_tongda"),
-    # 教务/校园业务系统
-    (("强智", "jwgl", "教务系统", "academic"), "edu_jwgl"),
-    (("正方", "zfsoft", "/jwglxt/"), "edu_zhengfang"),
-    (("迎新", "yxxt", "新生报到"), "edu_freshman"),
-    # VPN / 网关
-    (("sslvpn", "/+cscoe+/", "anyconnect"), "vpn_cisco"),
-    (("sangfor", "深信服", "/por/login"), "vpn_sangfor"),
-    (("webvpn",), "vpn_webvpn"),
-    # 数据库/中间件管理
-    (("phpmyadmin",), "db_phpmyadmin"),
-    (("druid", "/druid/index"), "mw_druid"),
-    (("swagger-ui", "swagger-ui.html", "/v2/api-docs"), "api_swagger"),
-    (("nacos", "/nacos/"), "mw_nacos"),
-    (("grafana",), "mw_grafana"),
-    (("kibana",), "mw_kibana"),
-]
+# ============ 系统指纹（单一来源见 app/agents/fingerprints.py） ============
+# 关键词与归一化标识统一维护在 fingerprints.py：情报侧与 POC 侧共用一张表，
+# 避免两边各写一份导致「情报命中、模板不认」的分叉。
+from app.agents.fingerprints import detect_ids as _detect_fingerprint_ids
 
 # 注入上限（防 prompt 膨胀 / 不冗余）
 _MAX_PER_KIND = int(os.environ.get("INTEL_MAX_PER_KIND", "4"))
@@ -85,21 +54,7 @@ def detect_fingerprints(*parts: str) -> list[str]:
     if not blob:
         return []
     # 限制扫描长度，防异常超长 body（纯 in 匹配本就线性，这里再加一道保险）。
-    blob = blob[:20000]
-    hits: list[str] = []
-    for keywords, fp in _FINGERPRINT_KEYWORDS:
-        for kw in keywords:
-            if kw in blob:
-                hits.append(fp)
-                break
-    # 去重保序
-    seen = set()
-    out = []
-    for h in hits:
-        if h not in seen:
-            seen.add(h)
-            out.append(h)
-    return out
+    return _detect_fingerprint_ids(blob[:20000])
 
 
 def _dedup_hash(kind: str, match_key: str, payload: dict) -> str:

@@ -97,6 +97,27 @@ class BrowserDispatchTests(unittest.TestCase):
         worker._dispatch("browser_open", {"url": "https://a.test/again"}, 2)
         self.assertEqual(len(worker._reported_coverage), before)
 
+    def test_manual_coverage_deduped_against_browser(self) -> None:
+        worker = make_worker()
+        worker._dispatch("browser_open", {"url": "https://a.test/"}, 1)
+        result = worker._report_coverage({
+            "route": "manual",
+            "summary": "同一批接口",
+            "endpoints": [{"method": "GET", "path": "/api/user"}],
+        })
+        self.assertEqual(len(worker._reported_coverage), 1)
+        self.assertIn("已记录过", result.get("message", ""))
+
+    def test_manual_coverage_with_new_endpoints_appended(self) -> None:
+        worker = make_worker()
+        worker._dispatch("browser_open", {"url": "https://a.test/"}, 1)
+        worker._report_coverage({
+            "route": "manual",
+            "summary": "另一批接口",
+            "endpoints": [{"method": "POST", "path": "/api/orders"}],
+        })
+        self.assertEqual(len(worker._reported_coverage), 2)
+
     def test_new_api_appends_new_coverage(self) -> None:
         worker = make_worker(api=[{"method": "GET", "path": "/api/a", "status": 200}])
         worker._dispatch("browser_open", {"url": "https://a.test/"}, 1)

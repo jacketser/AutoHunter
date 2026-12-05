@@ -1387,18 +1387,19 @@ class Worker:
         del seen[:-40:]
         if not added:
             return
-        sig = "|".join(sorted(f"{e['method']} {e['path']}" for e in seen))
-        if sig == getattr(self, "_browser_cov_sig", ""):
-            return
-        if len(self._reported_coverage) >= 20:
-            return
-        self._browser_cov_sig = sig
-        self._reported_coverage.append({
+        record = {
             "route": "browser",
             "summary": f"浏览器渲染实际加载到 {len(seen)} 个前端接口（XHR/fetch），可优先按这些接口做鉴权/越权验证",
             "endpoints": [dict(e) for e in seen[-20:]],
             "remaining": "",
-        })
+        }
+        sig = self._coverage_signature(record)
+        if sig in self._coverage_seen():
+            return
+        if len(self._reported_coverage) >= 20:
+            return
+        self._coverage_seen().add(sig)
+        self._reported_coverage.append(record)
         self._emit("coverage_reported", route="browser", summary="浏览器抓取接口", endpoints=len(seen))
         result["guidance"] = (
             str(result.get("guidance") or "").strip()
@@ -1729,6 +1730,22 @@ class Worker:
         self._emit("intel_reported", intel_kind=kind)
         return {"ok": True, "message": "情报已记录，将沉淀到全局情报库供后续 worker 复用。继续挖洞或 finish。"}
 
+    def _coverage_signature(self, record: dict) -> str:
+        """覆盖去重签名：有端点按端点集合，没端点才用 route+summary。"""
+        endpoints = [e for e in (record.get("endpoints") or []) if isinstance(e, dict)]
+        if endpoints:
+            return "ep:" + ";".join(sorted(
+                f"{str(e.get('method') or 'GET').upper()} {str(e.get('path') or '')}"
+                for e in endpoints
+            ))
+        return "sum:" + f"{record.get('route') or ''}|{str(record.get('summary') or '')[:120]}"
+
+    def _coverage_seen(self) -> set[str]:
+        seen = getattr(self, "_coverage_sigs", None)
+        if seen is None:
+            seen = self._coverage_sigs = set()
+        return seen
+
     def _report_coverage(self, args: dict) -> dict:
         """单站协作覆盖记录：记录已验证 API/入口，供后续 worker 复用。"""
         if len(self._reported_coverage) >= 12:
@@ -1769,18 +1786,12 @@ class Worker:
             "endpoints": endpoints,
             "remaining": _safe_text(args.get("remaining"), 400),
         }
-        # 去重：同一路线 + 同一批端点重复上报没有新信息，只会灌满事件流和后续 worker 的
-        # 上下文（实测 coverage_reported 累积到 7463 条）。真正的新覆盖才记。
-        _sig = "|".join([
-            record["route"],
-            ";".join(sorted(f"{e.get('method','GET')} {e.get('path','')}" for e in endpoints)),
-        ])
-        _seen = getattr(self, "_coverage_sigs", None)
-        if _seen is None:
-            _seen = self._coverage_sigs = set()
-        if _sig in _seen:
+        # 去重：route 不参与签名——同一批接口经浏览器抓取、又手工上报时只记一次；
+        # 没有端点的纯摘要才退化为 route+summary。
+        _sig = self._coverage_signature(record)
+        if _sig in self._coverage_seen():
             return {"ok": True, "message": "这条覆盖已记录过，无需重复上报；继续补盲区或 finish。"}
-        _seen.add(_sig)
+        self._coverage_seen().add(_sig)
         self._reported_coverage.append(record)
         self._emit("coverage_reported", route=record["route"], summary=summary[:180], endpoints=len(endpoints))
         return {"ok": True, "message": "覆盖记录已记下，后续同站 worker 会看到摘要。继续补盲区或 finish。"}

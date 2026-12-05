@@ -16,123 +16,27 @@ TEMPLATE_ROOT = os.environ.get("AH_NUCLEI_TEMPLATES", "/root/nuclei-templates")
 
 # 匹配关键字覆盖：HTML 正文 + 标题 + 响应头 + URL。关键字命中即认为该系统。
 # 模板路径相对 TEMPLATE_ROOT；不存在会被跳过并记进 skipped_templates。
-FINGERPRINT_RULES: list[dict[str, Any]] = [
-    {
-        "name": "致远 OA",
-        "keywords": ("seeyon", "致远"),
-        "templates": ("http/vulnerabilities/seeyon", "http/default-logins/seeyon"),
-    },
-    {
-        "name": "通达 OA",
-        "keywords": ("tongda", "通达"),
-        "templates": ("http/vulnerabilities/tongda",),
-    },
-    {
-        "name": "泛微 OA",
-        "keywords": ("weaver", "泛微", "ecology", "eoffice"),
-        "templates": ("http/vulnerabilities/weaver",),
-    },
-    {
-        "name": "锐捷",
-        "keywords": ("ruijie", "锐捷"),
-        "templates": ("http/vulnerabilities/ruijie", "http/exposed-panels/ruijie"),
-    },
-    {
-        "name": "Spring Boot",
-        "keywords": ("spring boot", "springboot", "/actuator"),
-        "templates": ("http/vulnerabilities/springboot",),
-    },
-    {
-        "name": "Apache Shiro",
-        "keywords": ("shiro", "rememberme"),
-        "templates": ("http/vulnerabilities/apache/shiro",),
-    },
-    {
-        "name": "Fastjson",
-        "keywords": ("fastjson",),
-        "templates": ("http/vulnerabilities/fastjson",),
-    },
-    {
-        "name": "Log4j",
-        "keywords": ("log4j",),
-        "templates": ("http/vulnerabilities/apache/log4j",),
-    },
-    {
-        "name": "ThinkPHP",
-        "keywords": ("thinkphp",),
-        "templates": ("http/vulnerabilities/thinkphp",),
-    },
-    {
-        "name": "Druid 监控",
-        "keywords": ("druid",),
-        "templates": ("http/default-logins/druid",),
-    },
-    {
-        "name": "Nacos",
-        "keywords": ("nacos",),
-        "templates": ("http/default-logins/nacos",),
-    },
-    {
-        "name": "Jenkins",
-        "keywords": ("jenkins",),
-        "templates": ("http/vulnerabilities/jenkins", "http/default-logins/jenkins"),
-    },
-    {
-        "name": "GitLab",
-        "keywords": ("gitlab",),
-        "templates": ("http/vulnerabilities/gitlab", "http/default-logins/gitlab"),
-    },
-    {
-        "name": "Zabbix",
-        "keywords": ("zabbix",),
-        "templates": ("http/default-logins/zabbix",),
-    },
-    {
-        "name": "Jira",
-        "keywords": ("jira", "atlassian"),
-        "templates": ("http/vulnerabilities/jira",),
-    },
-    {
-        "name": "金智 / 统一认证 CAS",
-        "keywords": ("wisedu", "金智", "authserver", "统一身份认证"),
-        "templates": ("http/exposed-panels/cas-login.yaml",),
-        "note": "没有对应的漏洞模板，只做 CAS 暴露面/登录页检测",
-    },
-    {
-        "name": "正方教务",
-        "keywords": ("zfsoft", "正方", "jwglxt"),
-        "templates": ("http/exposed-panels/cas-login.yaml",),
-        "note": "没有对应的漏洞模板，只做登录页暴露面检测",
-    },
-    {
-        "name": "URP 教务",
-        "keywords": ("urp", "xtgl/login_slogin"),
-        "templates": ("http/exposed-panels/cas-login.yaml",),
-        "note": "没有对应的漏洞模板，只做登录页暴露面检测",
-    },
-    {
-        "name": "MaxKey",
-        "keywords": ("maxkey",),
-        "templates": ("http/exposed-panels/cas-login.yaml",),
-        "note": "没有对应的漏洞模板，只做登录页暴露面检测",
-    },
-]
+from app.agents.fingerprints import detect as _detect_rules, template_rules
+
+# 只保留有模板的规则；规则本体在 app/agents/fingerprints.py，与情报侧同源。
+FINGERPRINT_RULES: list[dict[str, Any]] = template_rules()
 
 _MAX_FINDINGS = 30
 _MAX_RULES = 3
 
 
 def match_fingerprints(blob: str, limit: int = _MAX_RULES) -> list[dict[str, Any]]:
-    """从页面内容里匹配已知系统（返回规则副本，最多 limit 条）。"""
+    """从页面内容里匹配已知系统，只返回有模板的规则（最多 limit 条）。"""
     text = (blob or "").lower()
     if not text:
         return []
     matched: list[dict[str, Any]] = []
-    for rule in FINGERPRINT_RULES:
-        if any(keyword.lower() in text for keyword in rule["keywords"]):
-            matched.append(rule)
-            if len(matched) >= limit:
-                break
+    for rule in _detect_rules(text):
+        if not rule.get("templates"):
+            continue
+        matched.append(rule)
+        if len(matched) >= limit:
+            break
     return matched
 
 
