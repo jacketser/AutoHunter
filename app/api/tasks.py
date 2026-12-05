@@ -884,7 +884,8 @@ async def requeue_cluster_skipped(
         by_task.setdefault(item.task_id, []).append(item)
 
     picked: list[Target] = []
-    stats = {"candidates": 0, "eligible": 0, "blocked_deadish": 0, "blocked_pending": 0}
+    stats = {"candidates": 0, "eligible": 0, "blocked_deadish": 0,
+             "blocked_pending": 0, "skipped_error_page": 0}
     for tid, group in by_task.items():
         cands = [t for t in rows if t.task_id == tid]
         if not cands:
@@ -897,7 +898,7 @@ async def requeue_cluster_skipped(
         picked.extend(chosen)
         for key in ("candidates", "eligible", "blocked_deadish", "blocked_pending",
                     "skipped_error_page"):
-            stats[key] += int(st.get(key, 0))
+            stats[key] = stats.get(key, 0) + int(st.get(key, 0))
 
     picked.sort(key=lambda t: float(t.priority_score or 0), reverse=True)
     cap = max(1, int(req.limit or 2000))
