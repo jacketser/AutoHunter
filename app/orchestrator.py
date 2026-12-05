@@ -2271,6 +2271,7 @@ class TaskRunner:
                 #  导致每个正常完成的 worker 都被下方 externally_cancelled 判定误判为"被取消"而丢弃结果，
                 #  findings/done 永远为 0、出洞概率暴跌。）
                 worker.executor.kill_processes()
+                worker.close_browser()
                 with self._worker_directive_lock:
                     self._worker_directives.pop(target_id, None)
 

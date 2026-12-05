@@ -77,6 +77,15 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# 无头浏览器（P1-3）：JS 渲染 / SSO 跳转链 / 前端签名复用。
+# 优先用 Playwright 自带 Chromium；下载失败时退回系统 chromium（代码会自动探测可执行路径）。
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN pip install --no-cache-dir "playwright>=1.40,<2" \
+ && (playwright install --with-deps chromium \
+     || (apt-get update \
+         && apt-get install -y --no-install-recommends chromium \
+         && rm -rf /var/lib/apt/lists/*))
+
 # 更新 nuclei 模板（失败不阻断构建）
 RUN nuclei -update-templates -silent || true
 

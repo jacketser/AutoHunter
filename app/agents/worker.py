@@ -30,12 +30,14 @@ from app.llm.client import LLMClient, LLMError, llm_error_event_fields
 from app.schemas import Finding, Verdict, WorkerResult
 from app.tools.executor import ToolExecutor
 from app.tools.schemas import (
+    BROWSER_TOOL_SCHEMAS,
     IDENTITY_TOOL_SCHEMAS,
     JS_ANALYZER_TOOL_SCHEMAS,
     OOB_TOOL_SCHEMAS,
     SESSION_TOOL_SCHEMAS,
     TOOL_SCHEMAS,
 )
+from app.tools.browser import BrowserSession
 
 
 _BROAD_NMAP_RE = re.compile(r"\bnmap\b[\s\S]*(?:-p\s*(?:-|1-10000|1-65535|0-65535)|--top-ports\s+\d{3,})", re.IGNORECASE)
@@ -164,9 +166,12 @@ class Worker:
         self._last_js_analysis_round = 0
         self._post_js_validation_count = 0
         # worker 主动上报的可复用情报（纯内存收集，由编排层 async 统一落全局情报库）
-        self._reported_intel: list[dict] = []
-        # 单站协作覆盖记录（API/入口/测试项摘要），由编排层写入事件流供后续 worker 复用。
+        self._reported_intel: list[dict] = []        # 单站协作覆盖记录（API/入口/测试项摘要），由编排层写入事件流供后续 worker 复用。
         self._reported_coverage: list[dict] = []
+        # 无头浏览器：懒启动（第一次调用浏览器工具才启动 Chromium），worker 结束由编排层关闭。
+        self._browser: BrowserSession | None = None
+        self._browser_api: list[dict] = []
+        self._browser_cov_sig = ""
 
     def _emit(self, kind: str, **data: Any) -> None:
         self.on_event(kind, data)
@@ -444,6 +449,8 @@ class Worker:
                 tools = list(TOOL_SCHEMAS) + OOB_TOOL_SCHEMAS + IDENTITY_TOOL_SCHEMAS
                 # 会话保持工具全模式开放：拿到泄露/用户凭证登录后固化登录态再深挖。
                 tools += SESSION_TOOL_SCHEMAS
+                # 无头浏览器：SPA/JS 跳转链/前端签名场景，始终开放（调用时才启动 Chromium）。
+                tools += BROWSER_TOOL_SCHEMAS
                 if self._js_tool_enabled:
                     tools += JS_ANALYZER_TOOL_SCHEMAS
                 send_messages = compact_messages(messages, rounds)
@@ -1262,7 +1269,113 @@ class Worker:
                        deepen_lead=self._finished["deepen_lead"][:300])
             return {"ok": True, "message": "已记录结束。"}
 
+        if name.startswith("browser_"):
+            self._mark_tool_used(name, rnd)
+            return self._dispatch_browser(name, args)
+
         return {"ok": False, "error": f"未知工具: {name}"}
+
+    def _dispatch_browser(self, name: str, args: dict) -> dict:
+        browser = self._get_browser()
+        if name == "browser_open":
+            url = str(args.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return self._tool_arg_error("browser_open", "url", "必须传完整的 http/https URL。")
+            result = browser.open(
+                url,
+                wait_ms=int(args.get("wait_ms") or 1200),
+                timeout_ms=int(args.get("timeout_ms") or 30000),
+            )
+        elif name == "browser_click":
+            selector = str(args.get("selector") or "").strip()
+            if not selector:
+                return self._tool_arg_error("browser_click", "selector", "必须传 CSS 选择器。")
+            result = browser.click(selector, wait_ms=int(args.get("wait_ms") or 1200))
+        elif name == "browser_fill":
+            selector = str(args.get("selector") or "").strip()
+            if not selector:
+                return self._tool_arg_error("browser_fill", "selector", "必须传 CSS 选择器。")
+            result = browser.fill(
+                selector, str(args.get("value") or ""), submit=bool(args.get("submit"))
+            )
+        elif name == "browser_eval":
+            script = str(args.get("script") or "").strip()
+            if not script:
+                return self._tool_arg_error("browser_eval", "script", "必须传要执行的 JS。")
+            result = browser.eval(script)
+        elif name == "browser_network":
+            result = browser.network(clear=bool(args.get("clear")))
+        elif name == "browser_close":
+            browser.close()
+            self._browser = None
+            return {"ok": True, "message": "浏览器已关闭。"}
+        else:
+            return {"ok": False, "error": f"未知浏览器工具: {name}"}
+        self._remember_browser_api(result)
+        return result
+
+    def _get_browser(self) -> BrowserSession:
+        browser = getattr(self, "_browser", None)
+        if browser is None:
+            browser = BrowserSession()
+            self._browser = browser
+        return browser
+
+    def close_browser(self) -> None:
+        """worker 结束时释放 Chromium（编排层在 finally 里调用）。"""
+        browser = getattr(self, "_browser", None)
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+            self._browser = None
+
+    def _remember_browser_api(self, result: dict) -> None:
+        """把浏览器抓到的 XHR/fetch 接口登记进本目标覆盖记录，供同站后续 worker 复用。"""
+        if not isinstance(result, dict) or not result.get("ok"):
+            return
+        api = result.get("new_api") or result.get("api") or []
+        if not isinstance(api, list) or not api:
+            return
+        seen = getattr(self, "_browser_api", None)
+        if seen is None:
+            seen = self._browser_api = []
+        known = {(e.get("method"), e.get("path")) for e in seen}
+        added = 0
+        for item in api:
+            if not isinstance(item, dict):
+                continue
+            method = str(item.get("method") or "GET").upper()[:8]
+            path = str(item.get("path") or "")[:220]
+            if not path:
+                continue
+            key = (method, path)
+            if key in known:
+                continue
+            seen.append({"method": method, "path": path, "status": item.get("status", 0)})
+            known.add(key)
+            added += 1
+        del seen[:-40:]
+        if not added:
+            return
+        sig = "|".join(sorted(f"{e['method']} {e['path']}" for e in seen))
+        if sig == getattr(self, "_browser_cov_sig", ""):
+            return
+        if len(self._reported_coverage) >= 20:
+            return
+        self._browser_cov_sig = sig
+        self._reported_coverage.append({
+            "route": "browser",
+            "summary": f"浏览器渲染实际加载到 {len(seen)} 个前端接口（XHR/fetch），可优先按这些接口做鉴权/越权验证",
+            "endpoints": [dict(e) for e in seen[-20:]],
+            "remaining": "",
+        })
+        self._emit("coverage_reported", route="browser", summary="浏览器抓取接口", endpoints=len(seen))
+        result["guidance"] = (
+            str(result.get("guidance") or "").strip()
+            + " 已把抓到的接口登记到覆盖记录；可用 browser_network 查看完整列表。"
+        ).strip()
 
     def _mark_tool_used(self, name: str, rnd: int) -> None:
         self._tool_counts[name] = self._tool_counts.get(name, 0) + 1

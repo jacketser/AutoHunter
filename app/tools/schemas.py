@@ -786,3 +786,92 @@ KILLSWEEP_TOOL_SCHEMAS = _compact_descriptions(KILLSWEEP_TOOL_SCHEMAS)
 ESCALATE_TOOL_SCHEMAS = _compact_descriptions(ESCALATE_TOOL_SCHEMAS)
 COLLECTOR_QUERY_SCHEMAS = _compact_descriptions(COLLECTOR_QUERY_SCHEMAS)
 COLLECTOR_EDU_SCHEMAS = _compact_descriptions(COLLECTOR_EDU_SCHEMAS)
+
+
+# 无头浏览器：SPA / JS 跳转链 / 前端签名 / 接口只在 XHR 里的场景。
+# 与 analyze_javascript（静态读 JS）互补：这里是真跑页面看实际请求。
+BROWSER_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_open",
+            "description": "用无头浏览器打开页面，返回状态码/标题/可见正文，并自动抓取加载过程中的 XHR/fetch 接口。SPA、JS 渲染、CAS/SSO 跳转链、接口只在 XHR 里出现时用；普通 HTTP 能拿到的页面不要用。只读观察，不做批量爬取。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "完整 URL（http/https）"},
+                    "wait_ms": {"type": "integer", "description": "加载后等待毫秒数，默认 1200；SPA 慢加载可设 3000", "default": 1200},
+                    "timeout_ms": {"type": "integer", "description": "导航超时毫秒，默认 30000", "default": 30000},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_click",
+            "description": "在当前页面点击元素（CSS 选择器），返回新 URL/标题/正文和新增 XHR。用于登录按钮、菜单、下一步等真实交互链路。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "description": "CSS 选择器，如 #login、button[type=submit]、a:has-text(\"登录\")"},
+                    "wait_ms": {"type": "integer", "description": "点击后等待毫秒，默认 1200", "default": 1200},
+                },
+                "required": ["selector"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_fill",
+            "description": "在当前页面填写输入框（CSS 选择器）；submit=true 时按回车提交。用于登录表单/CAS 账号密码页。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "description": "CSS 选择器，如 #username、input[name=password]"},
+                    "value": {"type": "string", "description": "要填入的值"},
+                    "submit": {"type": "boolean", "default": False, "description": "填完是否按回车提交"},
+                },
+                "required": ["selector", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_eval",
+            "description": "在当前页面上下文执行 JS 并返回结果。用于读取 localStorage/cookie、调用页面已有的签名/加密函数生成参数、或探测前端路由。不要用它发攻击请求。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "可求值的 JS 表达式或函数体，如 Object.keys(localStorage) 或 (() => window.__sign('abc'))()"},
+                },
+                "required": ["script"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_network",
+            "description": "列出浏览器会话已捕获的 XHR/fetch 接口（方法/路径/状态/类型）。抓到的接口会自动登记到本目标的覆盖记录，供后续 worker 复用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "clear": {"type": "boolean", "default": False, "description": "是否清空已捕获记录（会同时清空去重表）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_close",
+            "description": "关闭浏览器会话，释放内存。目标挖完或不再需要浏览器时调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+

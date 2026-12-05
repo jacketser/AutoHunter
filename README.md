@@ -254,6 +254,7 @@ flowchart LR
 | 🧩 **供应商预设** | 内置 11 家常用网关，一键填好地址、协议与常用模型，不用手抄 `base_url` |
 | ⚙️ **端点级限流 + 429 自适应** | 每个端点单独配并发/速率；撞 429 自动减半、成功再逐步加回，不让限流把任务饿死 |
 | 🔁 **深挖不重走死路** | 每轮记录试过的请求与结果并回放到下一轮，连续无新证据自动收敛 |
+| 🌐 **无头浏览器** | 真跑 JS 页面：SPA 渲染、CAS/SSO 跳转链、XHR 接口自动抓取、页面上下文调用前端签名函数 |
 | 🛡️ **内置 WAF + 鉴权** | 应用层 WAF 默认开启，多角色访问令牌（全权/只读/观摩） |
 | 💾 **数据库备份** | 设置页一键下载/恢复 SQLite（在线一致快照），可选打包工作目录，服务器定时留快照 |
 
@@ -528,6 +529,7 @@ hunt.example.com {
 | 前端 | Vue 3 · Vite |
 | 模型 | 推荐支持 **tool calling**；协议为 OpenAI Chat Completions 或 Anthropic Messages（`LLM_PROTOCOL=auto` 可自动识别）。**不支持原生工具调用的模型也能用**：`AUTOHUNTER_TOOL_COMPAT=auto`（默认）会在端点不支持 tools 时自动切换到「提示词模拟工具调用」，哑模型可设 `prompt` 强制模拟。常见：DeepSeek / OpenAI / Claude / 通义 / Kimi 等 |
 | 工具链（容器内置） | nmap · nuclei · sqlmap · httpx · whatweb · curl/wget/jq |
+| 浏览器 | 无头 Chromium（Playwright 驱动）：SPA 渲染 / XHR 抓取 / 页面上下文执行 JS |
 
 ---
 
