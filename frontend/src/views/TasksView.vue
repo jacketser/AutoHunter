@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onActivated, onDeactivated, onMounted, onUnmounted, computed, watch } from "vue";
+import { ref, reactive, onActivated, onDeactivated, onMounted, onUnmounted, computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api, authReadyRef, authRequiredRef, authRoleRef, loadAuthRole, verifyToken } from "../api.js";
 import TaskEditModal from "../components/TaskEditModal.vue";
@@ -163,6 +163,46 @@ async function cloneOne(t) {
   } catch (e) {
     alert(`复制失败：${e?.message || e}`);
     cloning.value = new Set([...cloning.value].filter((id) => id !== t.id));
+  }
+}
+
+// ===== OneForAll：任务内直接收集子域 =====
+const ofModal = reactive({
+  open: false, task: null, domain: "", brute: true, port: "small",
+  running: false, error: "", result: null,
+});
+
+function openOneForAll(t) {
+  Object.assign(ofModal, {
+    open: true, task: t, domain: "", brute: true, port: "small",
+    running: false, error: "", result: null,
+  });
+}
+
+function closeOneForAll() {
+  if (!ofModal.running) ofModal.open = false;
+}
+
+async function runOneForAll() {
+  if (!ofModal.task || ofModal.running) return;
+  const domain = (ofModal.domain || "").trim().toLowerCase();
+  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain)) {
+    ofModal.error = "请输入合法域名，例如 example.edu.cn";
+    return;
+  }
+  ofModal.running = true;
+  ofModal.error = "";
+  ofModal.result = null;
+  try {
+    const res = await api.oneforallCollect(ofModal.task.id, {
+      domain, brute: ofModal.brute, port: ofModal.port,
+    });
+    ofModal.result = res;
+    toast(`OneForAll 完成：新增 ${res?.added ?? 0} 个目标`);
+  } catch (e) {
+    ofModal.error = String(e?.message || e);
+  } finally {
+    ofModal.running = false;
   }
 }
 
@@ -383,6 +423,7 @@ watch(hasRunning, () => syncPoller());
               {{ toggling.has(t.id) ? "…" : (t.is_top ? "取消置顶" : "置顶") }}
             </button>
             <button class="mini-action" type="button" @click.stop="openEdit(t)">编辑参数</button>
+            <button class="mini-action" type="button" @click.stop="openOneForAll(t)">子域收集</button>
             <button class="mini-action" type="button" :disabled="cloning.has(t.id)" @click.stop="cloneOne(t)">
               {{ cloning.has(t.id) ? "复制中…" : "复制" }}
             </button>
@@ -393,6 +434,48 @@ watch(hasRunning, () => syncPoller());
       </div>
     </div>
     <TaskEditModal :open="editOpen" :task="editingTask" @close="closeEdit" @saved="onSaved" />
+
+    <div v-if="ofModal.open" class="modal-mask" @click.self="closeOneForAll">
+      <div class="modal-card del-modal" role="dialog" aria-modal="true">
+        <h3 class="del-title">OneForAll 子域收集</h3>
+        <p class="del-desc">
+          任务「{{ ofModal.task?.name }}」：跑一次 OneForAll，把存活子域过滤后导入本任务。
+        </p>
+        <label class="del-field">
+          <span>目标域名</span>
+          <input v-model="ofModal.domain" placeholder="example.edu.cn"
+                 :disabled="ofModal.running" @keyup.enter="runOneForAll" />
+        </label>
+        <div class="of-options">
+          <label>
+            <input type="checkbox" v-model="ofModal.brute" :disabled="ofModal.running" />
+            爆破子域（多 2–3 分钟，能发现更多）
+          </label>
+          <label>
+            端口
+            <select v-model="ofModal.port" :disabled="ofModal.running">
+              <option value="small">small（80/443）</option>
+              <option value="medium">medium</option>
+              <option value="large">large</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="ofModal.error" class="del-error">{{ ofModal.error }}</p>
+        <p v-if="ofModal.result" class="of-result">
+          完成：CSV {{ ofModal.result.rows }} 行，新增 <b>{{ ofModal.result.added }}</b> 个目标；
+          泛解析 {{ ofModal.result.wildcard }}、错误页/死链 {{ ofModal.result.dead }}、
+          范围外 {{ ofModal.result.out_of_scope }}、重复 {{ ofModal.result.duplicates }}；
+          耗时 {{ ofModal.result.duration }} 秒。
+        </p>
+        <div class="del-actions">
+          <button class="mini-action" type="button" :disabled="ofModal.running" @click="closeOneForAll">关闭</button>
+          <button class="mini-action" type="button" :disabled="ofModal.running" @click="runOneForAll">
+            {{ ofModal.running ? "收集中…（约 3–5 分钟）" : "开始收集" }}
+          </button>
+        </div>
+      </div>
+    </div>
+
 
     <div v-if="delTarget" class="modal-mask" @click.self="cancelDelete">
       <div class="modal-card del-modal" role="dialog" aria-modal="true">

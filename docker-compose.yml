@@ -17,10 +17,24 @@ services:
     environment:
       - DB_PATH=/app/data/autohunter.db
       - WORKER_WORK_ROOT=/work
+      - ONEFORALL_URL=http://oneforall:8765
+      - ONEFORALL_TOKEN=${ONEFORALL_TOKEN:-}
     volumes:
       - ah_data:/app/data        # SQLite + 证据持久化（重启恢复依赖，勿删）
       - ah_work:/work            # worker 临时工作区
     restart: unless-stopped      # 崩溃自动重启，从 DB 恢复任务状态
+    depends_on:
+      - oneforall
+
+  # 子域枚举 sidecar：Python 3.8 + massdns，只在内网暴露 8765
+  oneforall:
+    build:
+      context: ./docker/oneforall
+    image: autohunter-oneforall:latest
+    container_name: ah-oneforall
+    environment:
+      - ONEFORALL_TOKEN=${ONEFORALL_TOKEN:-}
+    restart: unless-stopped
 
 volumes:
   ah_data:

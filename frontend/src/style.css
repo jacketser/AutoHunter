@@ -739,6 +739,10 @@ main {
 .del-field input:focus { outline: none; border-color: color-mix(in oklch, var(--danger, #e5484d) 55%, var(--border)); }
 .del-error { margin: 0; color: var(--danger, #e5484d); font-size: var(--fs-sm); }
 .del-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.of-options { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 10px 0 4px; font-size: var(--fs-sm); color: var(--ink-2); }
+.of-options label { display: inline-flex; align-items: center; gap: 6px; }
+.of-options select { margin-left: 4px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--ink); }
+.of-result { margin: 8px 0 4px; font-size: var(--fs-sm); line-height: 1.65; color: var(--ink-2); }
 .task-chevron {
   color: var(--faint); font-size: var(--fs-xl); line-height: 1;
   font-weight: 300; padding: 0 2px;

@@ -291,6 +291,8 @@ export const api = {
   hardTargets: (status, q, opts = {}) => req("GET", `/api/tasks/hard-targets${qs({ status, q, ...opts })}`),
   hardTargetsRequeue: (payload) => req("POST", "/api/tasks/hard-targets/requeue", payload),
   hardTargetsRequeueCluster: (payload) => req("POST", "/api/tasks/hard-targets/requeue-cluster", payload),
+  oneforallHealth: () => req("GET", "/api/tasks/oneforall/health"),
+  oneforallCollect: (id, payload) => req("POST", `/api/tasks/${id}/oneforall`, payload),
   globalRetro: (days = 7) => req("GET", `/api/retro/global?days=${days}`),
   globalRetroPersist: (days = 7, opts = {}) =>
     req("POST", `/api/retro/global?days=${days}&apply=true${opts.minTasks ? `&min_tasks=${opts.minTasks}` : ""}`),

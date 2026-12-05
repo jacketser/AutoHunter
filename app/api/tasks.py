@@ -1,7 +1,10 @@
 """任务相关 API：创建 / 列表 / 详情 / 启停。"""
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -20,6 +23,7 @@ from app.api.dto import (
 )
 from app.agents import site_collab
 from app.agents import target_cluster
+from app.agents import oneforall as oneforall_lib
 from app.agents.manual_targets import clean_manual_target_list
 from app.agents.prompts import normalize_src_type
 from app.db.models import Finding, Killsweep, Review, Target, Task, TaskEvent, to_cst_iso
@@ -934,6 +938,77 @@ async def requeue_cluster_skipped(
         ))
     await session.commit()
     return {"ok": True, "dry_run": False, **stats, "sample": sample}
+
+
+class OneForAllCollectRequest(BaseModel):
+    """用 OneForAll sidecar 收集子域并导入当前任务。"""
+    domain: str
+    brute: bool = True
+    port: str = "small"
+    timeout: int = 900
+
+
+_ONEFORALL_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$")
+
+
+@router.get("/oneforall/health")
+async def oneforall_health():
+    """sidecar 是否可用（前端据此决定按钮是否可点）。"""
+    return {"ok": True, "available": oneforall_lib.available(),
+            "sidecar": bool(oneforall_lib.SIDECAR_URL)}
+
+
+@router.post("/{task_id}/oneforall")
+async def task_oneforall(
+    task_id: str,
+    req: OneForAllCollectRequest,
+    session: AsyncSession = Depends(get_session),
+):
+    """跑一次 OneForAll，把结果过滤后导入当前任务。"""
+    task = await session.get(Task, task_id)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    domain = (req.domain or "").strip().lower().rstrip(".")
+    if not _ONEFORALL_DOMAIN_RE.match(domain):
+        raise HTTPException(400, "domain 不是合法域名")
+    if not oneforall_lib.SIDECAR_URL:
+        raise HTTPException(400, "未启用 OneForAll sidecar（缺 ONEFORALL_URL）")
+
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None,
+        functools.partial(
+            oneforall_lib.collect, domain,
+            brute=req.brute, port=(req.port or "small"),
+            timeout=max(60, min(int(req.timeout or 900), 1800)),
+        ),
+    )
+    if not result.get("ok"):
+        raise HTTPException(
+            502,
+            "OneForAll 执行失败："
+            + str(result.get("error") or result.get("stderr_tail") or "")[:300],
+        )
+
+    known = {
+        host for (host,) in (await session.execute(
+            select(Target.host).where(Target.task_id == task.id)
+        )).all() if host
+    }
+    stats = oneforall_lib.ingest(
+        session, task, result.get("rows") or [], root=domain, known_hosts=known
+    )
+    await session.commit()
+    session.add(TaskEvent(
+        task_id=task.id,
+        agent="collector",
+        kind="oneforall_collected",
+        level="info",
+        message=f"OneForAll 收集 {domain}：新增 {stats['added']} 个目标",
+        payload={"domain": domain, "duration": result.get("duration"), **stats},
+    ))
+    await session.commit()
+    return {"ok": True, "domain": domain, "duration": result.get("duration"), **stats}
 
 
 @router.get("/{task_id}/retro")

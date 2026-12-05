@@ -259,6 +259,7 @@ flowchart LR
 | 🔬 **自动取证** | 漏洞提交后先机械验证：重放、匿名差分、XSS 反射、SSRF 带外、sqlmap 单请求；确认的拉满置信度，现场复现不了自动降级 |
 | 📮 **双账号越权闭环** | 临时邮箱自动注册两个测试账号、写入测试账号台账并登记身份，直接 compare_as 做越权差分 |
 | 🎯 **指纹 → POC 直连** | 指纹命中 15 类已知系统（致远/通达/泛微/Shiro/Fastjson/CAS 等）时只跑匹配的 nuclei 模板，线索回来再复现 |
+| 🧭 **OneForAll 子域收集** | 任务卡片一键跑 OneForAll（sidecar：Python 3.8 + massdns），自动过滤泛解析/错误页后导入任务 |
 | 🛡️ **内置 WAF + 鉴权** | 应用层 WAF 默认开启，多角色访问令牌（全权/只读/观摩） |
 | 💾 **数据库备份** | 设置页一键下载/恢复 SQLite（在线一致快照），可选打包工作目录，服务器定时留快照 |
 
@@ -289,6 +290,16 @@ flowchart LR
 ### 指纹 → POC 直连
 
 指纹命中已知系统（致远/通达/泛微/锐捷/Spring/Shiro/Fastjson/Log4j/ThinkPHP/Druid/Nacos/Jenkins/GitLab/Zabbix/Jira，以及金智/正方/URP/MaxKey 这类 CAS 家族）时，`fingerprint_pocs` 只跑该系统的 nuclei 模板——模板路径写死在代码里、不接受任意模板参数，所以不算泛扫。命中只当线索，仍要 `http_request` 复现。模板目录用 `AH_NUCLEI_TEMPLATES` 覆盖。
+
+### OneForAll 子域收集
+
+任务卡片上的「子域收集」：填域名、选是否爆破，一键跑 [OneForAll](https://github.com/shmilylty/OneForAll)，结果自动过滤后导入当前任务。
+
+- 跑在独立 sidecar 容器（Python 3.8 + massdns），不污染主镜像；
+- 自动过滤：泛解析空壳（同 IP 大量 403）、错误页、死链、范围外、已存在的 host；
+- 导入的目标 `source=oneforall`，走正常的预筛/打分/入队；
+- 单域名约 3–5 分钟（含爆破），不爆破约 1 分钟；
+- 可选 `ONEFORALL_TOKEN` 给 sidecar 加内网令牌。
 
 ---
 
@@ -453,6 +464,7 @@ body="管理" && org="China Education and Research Network Center"
 | `AH_BROWSER_EXECUTABLE` | 可选 | 自备 Chromium 可执行路径；不填用镜像自带的 | 如 `/usr/bin/chromium` |
 | `AH_TEMPMAIL_BASE_URL` | 可选 | 临时邮箱 API（注册双账号用），默认 `https://api.mail.tm` | 兼容 mail.tm 协议即可 |
 | `AH_NUCLEI_TEMPLATES` | 可选 | nuclei 模板根目录（指纹→POC 直连用），默认 `/root/nuclei-templates` | 自定义模板集时覆盖 |
+| `ONEFORALL_TOKEN` | 可选 | OneForAll sidecar 的调用令牌；设置后主程序与 sidecar 必须一致 | 自填随机串，留空=内网免鉴权 |
 
 > 其余参数（Worker 预算、并发、超时、WAF 等）都有合理默认，见 `.env.example` 注释按需微调。
 > 也支持**不填 `.env`、直接在控制台「设置」页填 LLM/FOFA Key**——存进数据库，优先级高于 `.env`。
