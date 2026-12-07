@@ -191,8 +191,8 @@ WORKER_CLEANUP_TIMEOUT = float(os.environ.get("WORKER_CLEANUP_TIMEOUT", "15"))
 REVIEW_RETRY_BACKOFF = float(os.environ.get("REVIEW_RETRY_BACKOFF", "300"))
 TARGET_HEARTBEAT_INTERVAL = float(os.environ.get("TARGET_HEARTBEAT_INTERVAL", "30"))
 KILLSWEEP_DEDUP_SCAN_LIMIT = int(os.environ.get("KILLSWEEP_DEDUP_SCAN_LIMIT", "200"))
-# 同一目标因临时 LLM 错误回队的最大次数（内存级，不耗 retry_count）。
-# 超过则置 dead 收敛，避免模型持续抽风时目标无限回队空转。
+# 同一目标因临时 LLM 错误回队的计数（内存级，不耗 retry_count）。
+# 现在只用于日志/退避展示：达到上限也不再判死，目标会继续留在队列等端点恢复。
 MAX_TRANSIENT_LLM_REQUEUE = int(os.environ.get("MAX_TRANSIENT_LLM_REQUEUE", "5"))
 # 深挖「无新证据就收敛」的轮次门槛：连续这么多轮没报出任何新覆盖路线，
 # 就不再自动深挖（实测第 4 轮起出洞率 0.9%，不如把预算留给别的目标）。
@@ -218,6 +218,10 @@ QUEUE_TRANSIENT_PREFILTER_COOLDOWN = float(os.environ.get("QUEUE_TRANSIENT_PREFI
 NETWORK_RETRY_MAX = max(1, int(os.environ.get("NETWORK_RETRY_MAX", "4")))
 NETWORK_RETRY_BACKOFF = float(os.environ.get("NETWORK_RETRY_BACKOFF", "60"))   # 基数秒
 NETWORK_RETRY_BACKOFF_MAX = float(os.environ.get("NETWORK_RETRY_BACKOFF_MAX", "1800"))
+# LLM 侧问题（端点不可用/限流/无权限/模型抽风）不判死：目标留在队列里等，
+# 每轮按这个间隔回队重试，直到端点恢复。用户要求「LLM 问题不要把目标放走」。
+LLM_HOLD_BACKOFF = float(os.environ.get("LLM_HOLD_BACKOFF", "300"))
+LLM_HOLD_BACKOFF_MAX = float(os.environ.get("LLM_HOLD_BACKOFF_MAX", "1800"))
 # 派发前探活失败的重试上限（比 worker 内的阈值宽，因为可能只是短暂抖动/限速）
 QUEUE_UNREACHABLE_MAX_RETRY = max(1, int(os.environ.get("QUEUE_UNREACHABLE_MAX_RETRY", "5")))
 QUEUE_TRANSIENT_PREFILTER_MAX_FAILURES = max(1, int(os.environ.get("QUEUE_TRANSIENT_PREFILTER_MAX_FAILURES", "3")))
@@ -2772,6 +2776,14 @@ class TaskRunner:
                     }
                 )
             )
+            # LLM 自身的问题（不是目标没洞）：端点不可用/限流/无权限/模型抽风。
+            # 这类失败永远不置 dead，目标留在队列等端点恢复。
+            llm_failure = (
+                verdict == Verdict.error.value
+                and not findings
+                and not quota_llm_error
+                and self._is_llm_failure(failure_kind, error_text)
+            )
             # 网络失败计数与退避就绪判断（network_failure 已在上面算好）
             network_retry_ready = False
             if network_failure:
@@ -2782,6 +2794,8 @@ class TaskRunner:
             auto_deepen_info = None
             # worker 主动回队标记；回队不是终态，不能再记 target_done。
             worker_requeue_info = None
+            # LLM 问题保留在队列的标记（用于日志）。
+            llm_hold_info = None
             # 临时错误回队有上限：模型持续抽风时不能让目标无限空转。
             transient_exhausted = False
             if transient_llm_error:
@@ -3088,15 +3102,28 @@ class TaskRunner:
                     tgt.heartbeat_at = None
                     tgt.last_error = ""
                     tgt.dead_reason = "超时×重试仍无果"
+            elif llm_failure:
+                # LLM 自身问题（端点不可用/限流/无权限/模型抽风）：不判死，
+                # 目标保留在队列里退避重试，直到端点恢复。
+                wait_s = max(
+                    60,
+                    min(
+                        int(result.get("retry_after_seconds") or 0) or LLM_HOLD_BACKOFF,
+                        LLM_HOLD_BACKOFF_MAX,
+                    ),
+                )
+                self._hold_target_for_llm(tgt, target_id, error_text, wait_s)
+                llm_hold_info = (
+                    tgt.host, int(wait_s),
+                    self._transient_llm_requeue.get(target_id, 0),
+                )
             elif transient_exhausted:
-                tgt.status = "dead"
-                tgt.assigned_worker = ""
-                tgt.heartbeat_at = None
-                tgt.last_error = error_text[:500]
-                tgt.dead_reason = (
-                    f"LLM 持续异常：临时错误回队已达上限 {MAX_TRANSIENT_LLM_REQUEUE} 次，模型服务可能不稳定"
-                )[:300]
-                self._transient_llm_requeue.pop(target_id, None)
+                # 兜底：即使临时计数超阈值，也不判死，继续留在队列等恢复。
+                self._hold_target_for_llm(tgt, target_id, error_text, LLM_HOLD_BACKOFF)
+                llm_hold_info = (
+                    tgt.host, int(LLM_HOLD_BACKOFF),
+                    self._transient_llm_requeue.get(target_id, 0),
+                )
             elif network_failure and network_retry_ready:
                 # 网络/超时：回队并写冷却时间，由 ready_queue_clause 拦住立即重跑，
                 # 避免 5 秒内连撞几次就判死（这正是「网络问题不该放弃」的落点）。
@@ -3187,10 +3214,12 @@ class TaskRunner:
                 await self._log(session, "worker", "target_requeued",
                                 f"目标 {host} {reason}，回队重试(第 {count}/{MAX_RETRY} 次)",
                                 level="info", target_id=target_id, verdict="retry", findings=0)
-            elif transient_exhausted:
-                await self._log(session, "worker", "target_done",
-                                f"目标 {tgt.host} 因 LLM 持续异常收敛置 dead（回队达上限 {MAX_TRANSIENT_LLM_REQUEUE} 次）",
-                                level="warn", target_id=target_id, verdict="dead", findings=0)
+            elif llm_hold_info:
+                host, wait_s, hold_n = llm_hold_info
+                await self._log(session, "worker", "target_requeued",
+                                f"目标 {host} 因 LLM 不可用保留在队列，约 {wait_s} 秒后重试"
+                                f"（累计 {hold_n} 次，不判死）",
+                                level="warn", target_id=target_id, verdict="retry", findings=0)
             else:
                 await self._log(session, "worker", "target_done",
                                 f"目标 {tgt.host} 完成: {verdict}, {len(findings)} 个漏洞",
@@ -3254,7 +3283,46 @@ class TaskRunner:
             "rounds_done": int(resume.get("rounds_done") or 0),
         }
 
-    @staticmethod
+    _LLM_FAILURE_KINDS = {
+        "model_behavior", "tool_argument", "rate_limit", "upstream",
+        "blocked", "permission", "permission_denied", "provider_cooldown", "auth",
+    }
+
+    @classmethod
+    def _is_llm_failure(cls, failure_kind: str, error_text: str) -> bool:
+        """LLM 自身问题（端点/限流/权限/模型抽风）：不判死，目标留在队列。"""
+        kind = (failure_kind or "").strip().lower()
+        text = (error_text or "").lower()
+        if kind in cls._LLM_FAILURE_KINDS:
+            return True
+        if kind in {"network", "timeout", "unknown"} and any(
+            k in text for k in ("llm", "模型", "端点", "provider")
+        ):
+            return True
+        return any(k in text for k in (
+            "llm 调用失败", "llm 请求", "llm 网络", "llm 上游", "llm 端点",
+            "模型服务", "端点池",
+        ))
+
+    def _hold_target_for_llm(
+        self, tgt, target_id: str, error_text: str, wait_s: float,
+    ) -> None:
+        """把目标留在队列等 LLM 恢复：不消耗普通重试、不置 dead。"""
+        tgt.status = "queued"
+        tgt.verdict = ""
+        tgt.assigned_worker = ""
+        tgt.heartbeat_at = None
+        tgt.prefilter_retry_at = utc_naive_now() + timedelta(seconds=wait_s)
+        tgt.last_error = (error_text or "LLM 不可用")[:500]
+        tgt.dead_reason = ""
+        tgt.retry_count = 0
+        try:
+            until = asyncio.get_running_loop().time() + wait_s
+        except RuntimeError:
+            until = 0.0
+        self._llm_provider_retry_after[target_id] = until
+        self._llm_pool_retry_after = max(self._llm_pool_retry_after, until)
+
     @staticmethod
     def _is_network_error(error: str) -> bool:
         """网络/超时类失败：可重试，不代表目标无洞。"""
