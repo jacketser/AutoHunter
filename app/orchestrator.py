@@ -2373,6 +2373,11 @@ class TaskRunner:
             if worker:
                 worker.executor.cancel_running()
             result = {"verdict": "timeout", "findings": [], "error": timeout_reason}
+            live_state = self._live.get(target_id) or {}
+            if live_state.get("action"):
+                # 带上最后动作：LLM 思考中被卡住 → 编排层按「LLM 问题」保留队列，
+                # 而不是当成普通超时重试一次后判死。
+                result["last_action"] = str(live_state.get("action"))[:160]
             try:
                 cleaned = await asyncio.wait_for(asyncio.shield(worker_future), timeout=WORKER_CLEANUP_TIMEOUT)
                 # 超时回收后仍要保住已出洞 + 进度快照，避免「挖了一半全丢」
@@ -3086,7 +3091,22 @@ class TaskRunner:
                         (summary_text[:300] or "本轮确认无可利用漏洞，不再默认重试")
                     )
             elif verdict == "timeout":
-                if tgt.retry_count < MAX_RETRY:
+                last_action = str(result.get("last_action") or "")
+                llm_stuck = ("LLM" in last_action) or ("💭" in last_action)
+                if llm_stuck:
+                    # LLM 调用卡住导致的整体超时：按 LLM 问题处理，目标留在队列等恢复，
+                    # 不消耗普通重试、不判死。
+                    wait_s = max(60, min(LLM_HOLD_BACKOFF, LLM_HOLD_BACKOFF_MAX))
+                    self._hold_target_for_llm(tgt, target_id, error_text, wait_s)
+                    if tgt.status == "queued":
+                        tgt.last_error = (
+                            f"{error_text}（最后动作：{last_action or 'LLM'}）"
+                        )[:500]
+                    llm_hold_info = (
+                        tgt.host, int(wait_s),
+                        self._transient_llm_requeue.get(target_id, 0),
+                    )
+                elif tgt.retry_count < MAX_RETRY:
                     tgt.retry_count += 1
                     tgt.verdict = ""
                     tgt.status = "queued"

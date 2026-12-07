@@ -56,6 +56,31 @@ class LlmHoldTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(target.retry_count, 0)
             self.assertIsNotNone(target.prefilter_retry_at)
 
+    async def test_timeout_while_waiting_llm_holds(self) -> None:
+        target, session, runner = self._make()
+        with patch("app.orchestrator.SessionLocal", return_value=_SessionContext(session)):
+            await runner._persist_worker_result("task-1", "target-1", {
+                "verdict": "timeout",
+                "findings": [],
+                "error": "worker 空闲超时(>1800s 无新动作)，强制回收",
+                "last_action": "LLM 思考中…",
+            })
+        self.assertEqual(target.status, "queued")
+        self.assertEqual(target.retry_count, 0)
+        self.assertIsNotNone(target.prefilter_retry_at)
+
+    async def test_timeout_while_running_tool_retries_once(self) -> None:
+        target, session, runner = self._make()
+        with patch("app.orchestrator.SessionLocal", return_value=_SessionContext(session)):
+            await runner._persist_worker_result("task-1", "target-1", {
+                "verdict": "timeout",
+                "findings": [],
+                "error": "worker 空闲超时(>1800s 无新动作)，强制回收",
+                "last_action": "$ curl -m 8 https://example.invalid",
+            })
+        self.assertEqual(target.status, "queued")
+        self.assertEqual(target.retry_count, 1)
+
     async def test_provider_cooldown_also_holds(self) -> None:
         target, session, runner = self._make()
         with patch("app.orchestrator.SessionLocal", return_value=_SessionContext(session)):
