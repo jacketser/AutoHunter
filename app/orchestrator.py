@@ -33,6 +33,7 @@ from app.agents.deepen import deepen_cap_for, summarize_attempts  # 任务级深
 from app.agents.prompts import is_enterprise_src, should_escalate
 from app.agents.reviewer import Reviewer
 from app.agents.worker import Worker
+from app.finding_guard import filter_placeholders
 from app.agent_runtime import (
     AGENT_EXECUTOR, COLLECTOR_IO_EXECUTOR,
     QUEUE_LIVENESS_BATCH_SIZE, QUEUE_LIVENESS_CONCURRENCY,
@@ -2723,6 +2724,21 @@ class TaskRunner:
             findings = result.get("findings", [])
             error_text = result.get("error") or ""
             summary_text = result.get("summary") or ""
+            # 占位提交（无漏洞/placeholder/占位/N/A 不提交）不入库、不进复审，
+            # 否则会被判 ignored 后污染「AI 未采纳」列表。
+            raw_findings = findings if isinstance(findings, list) else []
+            findings, dropped_placeholders = filter_placeholders(raw_findings)
+            if dropped_placeholders:
+                result["findings"] = findings
+                if verdict == Verdict.found.value and not findings:
+                    verdict = Verdict.no_vuln.value
+                    result["verdict"] = verdict
+                    summary_text = (summary_text + "（占位提交已丢弃）").strip()
+                await self._log(
+                    session, "worker", "finding_placeholder_dropped",
+                    f"丢弃 {dropped_placeholders} 条占位漏洞提交（无漏洞/placeholder/占位）",
+                    level="warn", target_id=target_id, dropped=dropped_placeholders,
+                )
             failure_kind = str(result.get("failure_kind") or "").strip()
             provider_cooldown = (
                 verdict == Verdict.error.value

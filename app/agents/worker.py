@@ -22,6 +22,7 @@ from app.agents.backdoor_proof import weak_backdoor_block_reason
 from app.agents.edu_scope import edu_bombing_block_reason
 from app.agents.write_proof import HARMLESS_PROTOCOL, weak_write_block_reason
 from app.agents.tool_args import parse_tool_arguments
+from app.finding_guard import is_placeholder_finding
 from app.agents import auth_bootstrap
 from app.config import worker_config
 from app.tools.cookie_manager import CookieHub
@@ -2014,6 +2015,20 @@ class Worker:
 
     def _submit_finding(self, args: dict) -> dict:
         """Pydantic 兜底校验（双保险），失败返回错误让模型修正。"""
+        if is_placeholder_finding(
+            str(args.get("title") or ""), str(args.get("description") or "")
+        ):
+            self._emit("finding_placeholder_rejected", title=str(args.get("title") or "")[:80])
+            return {
+                "ok": False,
+                "kind": "placeholder",
+                "submitted": False,
+                "error": "这是占位提交（无漏洞/placeholder/占位），不是真漏洞，已拒绝。",
+                "guidance": (
+                    "没有实锤就不要 submit_finding；确认无可利用漏洞时直接 "
+                    "finish(verdict=\"no_vuln\", summary=\"...\")，不要提交占位 finding。"
+                ),
+            }
         try:
             finding = Finding(**args)
         except ValidationError as e:
