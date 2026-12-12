@@ -17,6 +17,7 @@ import re
 import tempfile
 import time
 from typing import Any, Iterator
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, url2pathname, urlopen
 from urllib.parse import urljoin, urlparse
 
@@ -242,8 +243,38 @@ def collect_js_bundle(
         # 合并文本已达上限：停止再抓，避免堆出巨型 bundle 拖垮后续正则解析。
         if total_bytes >= _MAX_ANALYZE_BYTES:
             break
+        fetch_status = 200
         try:
             body, content_type = _fetch_text(cur, timeout=timeout)
+        except HTTPError as e:
+            status = int(getattr(e, "code", 0) or 0)
+            try:
+                body = (e.read() or b"").decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            content_type = ""
+            try:
+                content_type = e.headers.get("content-type", "") if e.headers else ""
+            except Exception:
+                content_type = ""
+            if not body or len(body) < 200:
+                errors.append({
+                    "url": cur,
+                    "status": status,
+                    "error": (
+                        f"HTTP {status}（目标拒绝/需鉴权，不是网络不可达；"
+                        "改用 http_request 带 Cookie/Referer 抓取后，把内容传给 "
+                        "analyze_javascript(text=...) 再分析）"
+                    ),
+                })
+                continue
+            fetch_status = status
+        except URLError as e:
+            errors.append({
+                "url": cur,
+                "error": f"网络不可达：{getattr(e, 'reason', e)}（DNS/出网问题，不是目标拒绝）",
+            })
+            continue
         except Exception as e:
             errors.append({"url": cur, "error": f"{type(e).__name__}: {e}"})
             continue
@@ -252,7 +283,16 @@ def collect_js_bundle(
         is_js = _looks_like_js(cur, content_type)
         total_bytes += len(body)
         kind = "sourcemap" if is_map else "js" if is_js else "html"
-        assets.append({"url": cur, "depth": depth, "bytes": len(body), "kind": kind})
+        assets.append({"url": cur, "depth": depth, "bytes": len(body),
+                       "kind": kind, "status": fetch_status})
+        if fetch_status >= 400:
+            errors.append({
+                "url": cur, "status": fetch_status,
+                "error": (
+                    f"HTTP {fetch_status}（目标拒绝/需鉴权，不是网络不可达），"
+                    "已改为分析响应正文（可能是鉴权/WAF 页，结果仅供参考）"
+                ),
+            })
         if is_map:
             extracted = _extract_sourcemap_sources(body)
             chunks.append(f"\n/* ===== SOURCE MAP: {cur} ({len(extracted)} sources) ===== */\n{extracted}\n")

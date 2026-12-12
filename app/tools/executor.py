@@ -1767,6 +1767,21 @@ class ToolExecutor:
             "这些只是 JS 静态线索。优先按 chains 里的 probes 用 http_request/run_shell 做真实验证；"
             "没有实证危害不要 submit_finding。"
         )
+        errs = result.get("fetch_errors") or []
+        if errs:
+            first = errs[0] if isinstance(errs[0], dict) else {}
+            status = first.get("status")
+            if status:
+                base += (
+                    f" 抓取失败是 HTTP {status}（目标拒绝/需鉴权），不是容器不出网："
+                    "用 http_request 带 Cookie/Referer 抓到页面或 JS 后，"
+                    "把内容传给 analyze_javascript(text=...) 再分析。"
+                )
+            else:
+                base += (
+                    " 抓取失败是网络层错误（DNS/连接），不是目标拒绝；"
+                    "先确认主机可达，再用 http_request 抓取后传 text 分析。"
+                )
         if "client_signed_encrypted_api" in kinds:
             return (
                 base
